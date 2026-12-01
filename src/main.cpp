@@ -1,53 +1,28 @@
-// Korak 2: lampica šalje SOS Morzeovom azbukom ( ... --- ... ).
 #include <Arduino.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
 
-const int LAMPICA = 2;  // plava lampica na većini ESP32 DevKit ploča je na pinu 2
-const int JEDINICA = 200;  // osnovna dužina u milisekundama; manji broj = brže treptanje
-int brojac = 0;
-
-// Kratak blesak: "tačka" u Morzeovoj azbuci
-void tacka() {
-  digitalWrite(LAMPICA, HIGH);
-  delay(JEDINICA);
-  digitalWrite(LAMPICA, LOW);
-  delay(JEDINICA);              // kratka pauza između blesaka
-}
-
-// Dug blesak: "crta" traje kao tri tačke
-void crta() {
-  digitalWrite(LAMPICA, HIGH);
-  delay(JEDINICA * 3);
-  digitalWrite(LAMPICA, LOW);
-  delay(JEDINICA);
-}
-
-// Pauza između slova (ukupno 3 jedinice)
-void pauzaSlovo() {
-  delay(JEDINICA * 2);          // jedna jedinica je već odčekana posle poslednjeg bleska
-}
+const int PIN_SENZOR = 4;           // žuta žica, preko reda 14
+OneWire linija(PIN_SENZOR);         // 1-Wire linija na pinu 4
+DallasTemperature senzori(&linija); // "prevodilac" za DS18B20
 
 void setup() {
-  Serial.begin(115200);         // otvori "razgovor" sa laptopom preko USB-a
-  pinMode(LAMPICA, OUTPUT);     // pin 2 je izlaz: mi njime upravljamo
-  Serial.println("Zdravo iz ESP32!");
+  Serial.begin(115200);
+  senzori.begin();                  // potraži senzore na liniji
+  Serial.print("Pronadjeno senzora: ");
+  Serial.println(senzori.getDeviceCount());
 }
 
 void loop() {
-  // S = ...
-  tacka(); tacka(); tacka();
-  pauzaSlovo();
+  senzori.requestTemperatures();    // "izmeri sad" (traje do 0,75 s)
+  float t = senzori.getTempCByIndex(0);
 
-  // O = ---
-  crta(); crta(); crta();
-  pauzaSlovo();
-
-  // S = ...
-  tacka(); tacka(); tacka();
-
-  brojac++;
-  Serial.print("SOS poslat ");
-  Serial.print(brojac);
-  Serial.println(". put");
-
-  delay(JEDINICA * 7);          // duža pauza pre nego što se poruka ponovi
+  if (t == DEVICE_DISCONNECTED_C) { // biblioteka vraća -127 kad ne razume senzor
+    Serial.println("Greska: senzor se ne javlja (-127). Proveri zice i otpornik.");
+  } else {
+    Serial.print("Temperatura: ");
+    Serial.print(t, 2);             // dve decimale
+    Serial.println(" C");
+  }
+  delay(2000);                      // meri svake 2 sekunde
 }
