@@ -12,6 +12,13 @@ DallasTemperature senzori(&linija); // "prevodilac" za DS18B20
 const float DONJA_GRANICA = 19.0;   // ispod ovoga je plavo (hladno)
 const float GORNJA_GRANICA = 21.0;  // iznad ovoga je crveno (toplo)
 
+const int LAMPICA = 2;              // plava lampica na pločici
+const int SPORO_TREPTANJE = 1000;   // ms: temperatura u redu, "živ sam"
+const int BRZO_TREPTANJE = 150;     // ms: temperatura van opsega, uzbuna!
+bool uzbuna = false;                // da li je poslednje merenje van opsega
+bool lampicaUpaljena = false;
+unsigned long poslednjaPromenaLampice = 0;
+
 WebServer server(80);               // web server na portu 80 (običan http://)
 
 float poslednjaTemp = DEVICE_DISCONNECTED_C;  // poslednje izmereno, za web stranicu
@@ -96,9 +103,12 @@ void izmeriIIspisi() {
   poslednjaTemp = t;
 
   if (t == DEVICE_DISCONNECTED_C) { // biblioteka vraća -127 kad ne razume senzor
+    uzbuna = true;                  // i neispravan senzor je razlog za uzbunu
     Serial.println("Greska: senzor se ne javlja (-127). Proveri zice i otpornik.");
     return;
   }
+
+  uzbuna = (t < DONJA_GRANICA || t > GORNJA_GRANICA);
 
   // ANSI kodovi boja: terminal ih ne ispisuje, nego njima menja boju teksta
   if (t < DONJA_GRANICA) {
@@ -114,8 +124,19 @@ void izmeriIIspisi() {
   Serial.println("\033[0m");        // vrati normalnu boju
 }
 
+// Pali/gasi lampicu bez delay(): sporo kad je sve u redu, brzo kad je uzbuna
+void treptiLampicom() {
+  int interval = uzbuna ? BRZO_TREPTANJE : SPORO_TREPTANJE;
+  if (millis() - poslednjaPromenaLampice >= interval) {
+    poslednjaPromenaLampice = millis();
+    lampicaUpaljena = !lampicaUpaljena;
+    digitalWrite(LAMPICA, lampicaUpaljena ? HIGH : LOW);
+  }
+}
+
 void setup() {
   Serial.begin(115200);
+  pinMode(LAMPICA, OUTPUT);
 
   delay(2000);                          // da monitor stigne da se poveže
   WiFi.mode(WIFI_STA);                  // STA = klijent, kao telefon
@@ -142,6 +163,7 @@ void setup() {
 
 void loop() {
   server.handleClient();            // odgovori telefonu ako nešto traži
+  treptiLampicom();                 // signalna lampica
 
   // Meri na svake 2 sekunde, ali bez delay(): da server za to vreme ne bi "spavao"
   if (millis() - poslednjeMerenje >= 2000) {
