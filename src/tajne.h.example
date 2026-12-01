@@ -1,5 +1,15 @@
-// Kopiraj ovaj fajl u tajne.h i upiši podatke svoje WiFi mreže (2,4 GHz).
-// tajne.h je u .gitignore, pa lozinka ne ide na GitHub.
+// Kopiraj ovaj fajl u tajne.h i upiši svoje WiFi mreže (samo 2,4 GHz).
+// tajne.h je u .gitignore, pa lozinke ne idu na GitHub.
+// Pločica se sama poveže na najjaču mrežu sa spiska koja je trenutno dostupna.
 #pragma once
-const char* WIFI_IME = "ime-mreze";
-const char* WIFI_LOZINKA = "lozinka";
+
+struct WifiMreza {
+  const char* ime;
+  const char* lozinka;
+};
+
+const WifiMreza WIFI_MREZE[] = {
+  {"ime-mreze", "lozinka"},   // kuća
+  // {"ime-mreze", "lozinka"},   // druga mreža: skini // na početku i upiši podatke
+  // {"ime-mreze", "lozinka"},   // lice mesta
+};

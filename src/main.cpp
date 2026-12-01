@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <ESPmDNS.h>
 #include "tajne.h"
 #include <OneWire.h>
 #include <DallasTemperature.h>
@@ -20,6 +21,13 @@ bool lampicaUpaljena = false;
 unsigned long poslednjaPromenaLampice = 0;
 
 WebServer server(80);               // web server na portu 80 (običan http://)
+
+const char* IME_UREDJAJA = "inkubator";       // stranica će biti na http://inkubator.local
+const unsigned long PAUZA_WIFI = 10000;       // ms: koliko čekamo pre novog pokušaja
+const int BROJ_MREZA = sizeof(WIFI_MREZE) / sizeof(WIFI_MREZE[0]);
+bool bioPovezan = false;                      // stanje veze pri prošloj proveri
+bool skeniram = false;                        // da li upravo tražimo mreže
+unsigned long poslednjiPokusajWiFi = 0;
 
 float poslednjaTemp = DEVICE_DISCONNECTED_C;  // poslednje izmereno, za web stranicu
 unsigned long poslednjeMerenje = 0;           // kad smo poslednji put merili (ms)
@@ -134,34 +142,99 @@ void treptiLampicom() {
   }
 }
 
+// Pokreni pretragu mreža u pozadini: scanNetworks(true) se vraća odmah, ne čeka
+void pokreniPretragu() {
+  Serial.println("WiFi: tražim poznate mreže...");
+  WiFi.disconnect();                // prekini stare pokušaje da ne smetaju pretrazi
+  WiFi.scanNetworks(true);
+  skeniram = true;
+  poslednjiPokusajWiFi = millis();
+}
+
+// Od pronađenih mreža izaberi najjaču koja je na našem spisku i poveži se na nju
+void poveziNaNajjacu(int pronadjeno) {
+  int najbolja = -1;                // indeks u WIFI_MREZE
+  int najjaciSignal = -1000;        // dBm: bliže nuli = jači signal
+  for (int i = 0; i < pronadjeno; i++) {
+    for (int j = 0; j < BROJ_MREZA; j++) {
+      if (WiFi.SSID(i) == WIFI_MREZE[j].ime && WiFi.RSSI(i) > najjaciSignal) {
+        najbolja = j;
+        najjaciSignal = WiFi.RSSI(i);
+      }
+    }
+  }
+  WiFi.scanDelete();                // oslobodi memoriju rezultata pretrage
+
+  if (najbolja < 0) {
+    Serial.println("WiFi: nijedna poznata mreža nije u dometu, probaću ponovo.");
+    return;
+  }
+  Serial.print("WiFi: povezujem se na ");
+  Serial.print(WIFI_MREZE[najbolja].ime);
+  Serial.print(" (signal ");
+  Serial.print(najjaciSignal);
+  Serial.println(" dBm)");
+  WiFi.begin(WIFI_MREZE[najbolja].ime, WIFI_MREZE[najbolja].lozinka);
+  poslednjiPokusajWiFi = millis();  // daj joj PAUZA_WIFI vremena da se poveže
+}
+
+// Zove se stalno iz loop(). Nikad ne čeka, pa merenje i lampica rade i bez WiFi-ja.
+void proveriWiFi() {
+  bool povezan = (WiFi.status() == WL_CONNECTED);
+
+  if (povezan && !bioPovezan) {     // upravo smo se povezali
+    Serial.print("WiFi: povezan na ");
+    Serial.print(WiFi.SSID());
+    Serial.print(", adresa ");
+    Serial.println(WiFi.localIP());
+    MDNS.end();                     // (ponovo) se predstavi mreži pod imenom
+    if (MDNS.begin(IME_UREDJAJA)) {
+      MDNS.addService("http", "tcp", 80);
+    }
+    Serial.print("Web stranica: http://");
+    Serial.print(IME_UREDJAJA);
+    Serial.print(".local  ili  http://");
+    Serial.println(WiFi.localIP());
+  } else if (!povezan && bioPovezan) {  // upravo smo izgubili vezu
+    Serial.println("WiFi: veza izgubljena, pokušavam ponovo...");
+    poslednjiPokusajWiFi = millis();    // prvo pusti WiFi da sam pokuša na istu mrežu
+  }
+  bioPovezan = povezan;
+  if (povezan) return;
+
+  if (skeniram) {
+    int pronadjeno = WiFi.scanComplete();
+    if (pronadjeno == WIFI_SCAN_RUNNING) return;  // još traži, proveri sledeći put
+    skeniram = false;
+    poveziNaNajjacu(pronadjeno);    // ako je pretraga pala, broj je negativan
+    return;
+  }
+
+  if (millis() - poslednjiPokusajWiFi >= PAUZA_WIFI) {
+    pokreniPretragu();
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(LAMPICA, OUTPUT);
-
-  delay(2000);                          // da monitor stigne da se poveže
-  WiFi.mode(WIFI_STA);                  // STA = klijent, kao telefon
-  WiFi.begin(WIFI_IME, WIFI_LOZINKA);
-  Serial.print("Povezujem se");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.println();
-  Serial.print("Povezan! Adresa: ");
-  Serial.println(WiFi.localIP());
+  delay(2000);                      // da monitor stigne da se poveže
 
   senzori.begin();                  // potraži senzore na liniji
   Serial.print("Pronadjeno senzora: ");
   Serial.println(senzori.getDeviceCount());
 
+  WiFi.mode(WIFI_STA);              // STA = klijent, kao telefon
+  WiFi.setHostname(IME_UREDJAJA);   // ime koje se vidi i u ruteru
+  pokreniPretragu();
+
   server.on("/", posaljiStranicu);        // http://adresa/      -> stranica
   server.on("/temp", posaljiTemperaturu); // http://adresa/temp  -> samo broj
   server.begin();
-  Serial.print("Web stranica: http://");
-  Serial.println(WiFi.localIP());
 }
 
 void loop() {
+  proveriWiFi();                    // poveži se / ponovo se poveži, bez čekanja
   server.handleClient();            // odgovori telefonu ako nešto traži
   treptiLampicom();                 // signalna lampica
 
