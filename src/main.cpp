@@ -29,12 +29,14 @@ const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
          display: flex; flex-direction: column; align-items: center; justify-content: center;
          min-height: 100vh; margin: 0; }
   #temp { font-size: 22vw; font-weight: 700; }
-  #status { font-size: 1.2rem; opacity: .7; margin-top: .5rem; }
+  #poruka { font-size: 1.6rem; text-align: center; padding: 0 1.5rem; margin-top: .5rem; }
+  #status { font-size: 1rem; opacity: .5; margin-top: 1.5rem; }
   .plava { color: #4da3ff; } .zelena { color: #4cd964; } .crvena { color: #ff453a; }
 </style>
 </head>
 <body>
   <div id="temp">--.- °C</div>
+  <div id="poruka">🥚 Pitam piliće kako su...</div>
   <div id="status">Učitavam...</div>
 <script>
 async function osvezi() {
@@ -43,13 +45,24 @@ async function osvezi() {
     const d = await r.json();
     const el = document.getElementById('temp');
     const st = document.getElementById('status');
+    const po = document.getElementById('poruka');
     if (d.greska) {
       el.textContent = '--.- °C'; el.className = '';
+      po.textContent = '🙈 Termometar se sakrio, proveri žice!';
       st.textContent = 'Senzor se ne javlja';
       return;
     }
     el.textContent = d.t.toFixed(2) + ' °C';
-    el.className = d.t < d.donja ? 'plava' : (d.t <= d.gornja ? 'zelena' : 'crvena');
+    if (d.t < d.donja) {
+      el.className = 'plava';
+      po.textContent = '🥶❄️ Pilići se smrzavaju! Već traže jaknice i šal. 🧣';
+    } else if (d.t <= d.gornja) {
+      el.className = 'zelena';
+      po.textContent = '🐣💛 Temperatura je taman, vaši pilići su srećni!';
+    } else {
+      el.className = 'crvena';
+      po.textContent = '🔥🍳 Upomoć, pilići se kuvaju! Spremaju se za čorbu! 🔥';
+    }
     st.textContent = 'Osveženo ' + new Date().toLocaleTimeString('sr');
   } catch (e) {
     document.getElementById('status').textContent = 'Nema veze sa pločicom';
