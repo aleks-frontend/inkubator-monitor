@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WebServer.h>
 #include "tajne.h"
 #include <OneWire.h>
 #include <DallasTemperature.h>
@@ -7,6 +8,98 @@
 const int PIN_SENZOR = 4;           // žuta žica, preko reda 14
 OneWire linija(PIN_SENZOR);         // 1-Wire linija na pinu 4
 DallasTemperature senzori(&linija); // "prevodilac" za DS18B20
+
+const float DONJA_GRANICA = 19.0;   // ispod ovoga je plavo (hladno)
+const float GORNJA_GRANICA = 21.0;  // iznad ovoga je crveno (toplo)
+
+WebServer server(80);               // web server na portu 80 (običan http://)
+
+float poslednjaTemp = DEVICE_DISCONNECTED_C;  // poslednje izmereno, za web stranicu
+unsigned long poslednjeMerenje = 0;           // kad smo poslednji put merili (ms)
+
+// Stranica koju telefon dobije. Sama sebi traži novu temperaturu na svake 2 sekunde.
+const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
+<html lang="sr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inkubator</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; background: #111; color: #eee;
+         display: flex; flex-direction: column; align-items: center; justify-content: center;
+         min-height: 100vh; margin: 0; }
+  #temp { font-size: 22vw; font-weight: 700; }
+  #status { font-size: 1.2rem; opacity: .7; margin-top: .5rem; }
+  .plava { color: #4da3ff; } .zelena { color: #4cd964; } .crvena { color: #ff453a; }
+</style>
+</head>
+<body>
+  <div id="temp">--.- °C</div>
+  <div id="status">Učitavam...</div>
+<script>
+async function osvezi() {
+  try {
+    const r = await fetch('/temp');
+    const d = await r.json();
+    const el = document.getElementById('temp');
+    const st = document.getElementById('status');
+    if (d.greska) {
+      el.textContent = '--.- °C'; el.className = '';
+      st.textContent = 'Senzor se ne javlja';
+      return;
+    }
+    el.textContent = d.t.toFixed(2) + ' °C';
+    el.className = d.t < d.donja ? 'plava' : (d.t <= d.gornja ? 'zelena' : 'crvena');
+    st.textContent = 'Osveženo ' + new Date().toLocaleTimeString('sr');
+  } catch (e) {
+    document.getElementById('status').textContent = 'Nema veze sa pločicom';
+  }
+}
+osvezi();
+setInterval(osvezi, 2000);
+</script>
+</body>
+</html>)HTML";
+
+void posaljiStranicu() {
+  server.send_P(200, "text/html; charset=utf-8", STRANICA);
+}
+
+void posaljiTemperaturu() {
+  String json;
+  if (poslednjaTemp == DEVICE_DISCONNECTED_C) {
+    json = "{\"greska\":true}";
+  } else {
+    json = "{\"t\":" + String(poslednjaTemp, 2) +
+           ",\"donja\":" + String(DONJA_GRANICA, 1) +
+           ",\"gornja\":" + String(GORNJA_GRANICA, 1) + "}";
+  }
+  server.send(200, "application/json", json);
+}
+
+void izmeriIIspisi() {
+  senzori.requestTemperatures();    // "izmeri sad" (traje do 0,75 s)
+  float t = senzori.getTempCByIndex(0);
+  poslednjaTemp = t;
+
+  if (t == DEVICE_DISCONNECTED_C) { // biblioteka vraća -127 kad ne razume senzor
+    Serial.println("Greska: senzor se ne javlja (-127). Proveri zice i otpornik.");
+    return;
+  }
+
+  // ANSI kodovi boja: terminal ih ne ispisuje, nego njima menja boju teksta
+  if (t < DONJA_GRANICA) {
+    Serial.print("\033[34m");       // plava: hladno
+  } else if (t <= GORNJA_GRANICA) {
+    Serial.print("\033[32m");       // zelena: u redu
+  } else {
+    Serial.print("\033[31m");       // crvena: toplo
+  }
+  Serial.print("Temperatura: ");
+  Serial.print(t, 2);               // dve decimale
+  Serial.print(" C");
+  Serial.println("\033[0m");        // vrati normalnu boju
+}
 
 void setup() {
   Serial.begin(115200);
@@ -26,27 +119,20 @@ void setup() {
   senzori.begin();                  // potraži senzore na liniji
   Serial.print("Pronadjeno senzora: ");
   Serial.println(senzori.getDeviceCount());
+
+  server.on("/", posaljiStranicu);        // http://adresa/      -> stranica
+  server.on("/temp", posaljiTemperaturu); // http://adresa/temp  -> samo broj
+  server.begin();
+  Serial.print("Web stranica: http://");
+  Serial.println(WiFi.localIP());
 }
 
 void loop() {
-  senzori.requestTemperatures();    // "izmeri sad" (traje do 0,75 s)
-  float t = senzori.getTempCByIndex(0);
+  server.handleClient();            // odgovori telefonu ako nešto traži
 
-  if (t == DEVICE_DISCONNECTED_C) { // biblioteka vraća -127 kad ne razume senzor
-    Serial.println("Greska: senzor se ne javlja (-127). Proveri zice i otpornik.");
-  } else {
-    // ANSI kodovi boja: terminal ih ne ispisuje, nego njima menja boju teksta
-    if (t < 19) {
-      Serial.print("\033[34m");     // plava: hladno
-    } else if (t <= 21) {
-      Serial.print("\033[32m");     // zelena: u redu
-    } else {
-      Serial.print("\033[31m");     // crvena: toplo
-    }
-    Serial.print("Temperatura: ");
-    Serial.print(t, 2);             // dve decimale
-    Serial.print(" C");
-    Serial.println("\033[0m");      // vrati normalnu boju
+  // Meri na svake 2 sekunde, ali bez delay(): da server za to vreme ne bi "spavao"
+  if (millis() - poslednjeMerenje >= 2000) {
+    poslednjeMerenje = millis();
+    izmeriIIspisi();
   }
-  delay(2000);                      // meri svake 2 sekunde
 }
