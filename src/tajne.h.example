@@ -1,0 +1,5 @@
+// Kopiraj ovaj fajl u tajne.h i upiši podatke svoje WiFi mreže (2,4 GHz).
+// tajne.h je u .gitignore, pa lozinka ne ide na GitHub.
+#pragma once
+const char* WIFI_IME = "ime-mreze";
+const char* WIFI_LOZINKA = "lozinka";

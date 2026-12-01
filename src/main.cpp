@@ -1,4 +1,6 @@
 #include <Arduino.h>
+#include <WiFi.h>
+#include "tajne.h"
 #include <OneWire.h>
 #include <DallasTemperature.h>
 
@@ -8,6 +10,19 @@ DallasTemperature senzori(&linija); // "prevodilac" za DS18B20
 
 void setup() {
   Serial.begin(115200);
+
+  delay(2000);                          // da monitor stigne da se poveže
+  WiFi.mode(WIFI_STA);                  // STA = klijent, kao telefon
+  WiFi.begin(WIFI_IME, WIFI_LOZINKA);
+  Serial.print("Povezujem se");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+  Serial.print("Povezan! Adresa: ");
+  Serial.println(WiFi.localIP());
+
   senzori.begin();                  // potraži senzore na liniji
   Serial.print("Pronadjeno senzora: ");
   Serial.println(senzori.getDeviceCount());
