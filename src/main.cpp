@@ -20,9 +20,18 @@ void loop() {
   if (t == DEVICE_DISCONNECTED_C) { // biblioteka vraća -127 kad ne razume senzor
     Serial.println("Greska: senzor se ne javlja (-127). Proveri zice i otpornik.");
   } else {
+    // ANSI kodovi boja: terminal ih ne ispisuje, nego njima menja boju teksta
+    if (t < 19) {
+      Serial.print("\033[34m");     // plava: hladno
+    } else if (t <= 21) {
+      Serial.print("\033[32m");     // zelena: u redu
+    } else {
+      Serial.print("\033[31m");     // crvena: toplo
+    }
     Serial.print("Temperatura: ");
     Serial.print(t, 2);             // dve decimale
-    Serial.println(" C");
+    Serial.print(" C");
+    Serial.println("\033[0m");      // vrati normalnu boju
   }
   delay(2000);                      // meri svake 2 sekunde
 }
