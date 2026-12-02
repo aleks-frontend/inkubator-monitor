@@ -13,3 +13,8 @@ const WifiMreza WIFI_MREZE[] = {
   // {"ime-mreze", "lozinka"},   // druga mreža: skini // na početku i upiši podatke
   // {"ime-mreze", "lozinka"},   // lice mesta
 };
+
+// Telegram bot: token dobiješ od @BotFather, a chat ID od @userinfobot
+// (ili sa https://api.telegram.org/bot<TOKEN>/getUpdates posle poruke botu).
+const char TELEGRAM_TOKEN[] = "123456789:AAH-ovde-ide-token";
+const char TELEGRAM_CHAT_ID[] = "123456789";

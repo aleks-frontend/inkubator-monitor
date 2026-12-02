@@ -39,13 +39,13 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
 
 ## Faza 3 — Telegram obaveštenja ⭐ najbitnije
 
-- [ ] **3.1** Napraviti bota preko @BotFather, a token i chat ID upisati u `tajne.h`
-- [ ] **3.2** Poruka kad temperatura izađe iz opsega 🔥/🥶
-- [ ] **3.3** Ponavljanje na svakih 15 min dok uzbuna traje (bez spama)
-- [ ] **3.4** Poruka „sve je opet u redu 🐣“ kad se temperatura vrati u opseg
-- [ ] **3.5** Uzbuna kad se senzor ne javlja
-- [ ] **3.6** Komanda `/temp` u Telegramu vraća trenutnu temperaturu
-- [ ] **3.7** (opciono) Poruka „pločica je ponovo uključena“ posle nestanka struje
+- [x] **3.1** Napraviti bota preko @BotFather, a token i chat ID upisati u `tajne.h`
+- [x] **3.2** Poruka kad temperatura izađe iz opsega 🔥/🥶
+- [x] **3.3** Ponavljanje na svakih 15 min dok uzbuna traje (bez spama)
+- [x] **3.4** Poruka „sve je opet u redu 🐣“ kad se temperatura vrati u opseg
+- [x] **3.5** Uzbuna kad se senzor ne javlja
+- [x] **3.6** Komanda `/temp` u Telegramu vraća trenutnu temperaturu
+- [x] **3.7** (opciono) Poruka „pločica je ponovo uključena“ posle nestanka struje
 
 ## Faza 4 — Na licu mesta
 
