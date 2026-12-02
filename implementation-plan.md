@@ -20,10 +20,10 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
 - [x] **1.4 Stalna adresa `http://inkubator.local`** (mDNS).
   - [ ] Proveriti na iPhone-u i na Androidu
   - [ ] Ako Android ne radi: rezervisati IP adresu u ruteru (DHCP rezervacija)
-- [ ] **1.5 Test prekida veze (sutra ujutro u kancelariji):** isključiti ruter na ~30 s.
-  - [ ] Lampica i dalje trepće, a temperatura se i dalje ispisuje
-  - [ ] U monitoru piše `WiFi: veza izgubljena`
-  - [ ] Kad se ruter vrati, piše `WiFi: povezan na ...` i stranica opet radi
+- [x] **1.5 Test prekida veze:** isključiti ruter na ~30 s.
+  - [x] Lampica i dalje trepće, a temperatura se i dalje ispisuje
+  - [x] U monitoru piše `WiFi: veza izgubljena`
+  - [x] Kad se ruter vrati, piše `WiFi: povezan na ...` i stranica opet radi
 
 ## Faza 2 — Grafik temperature ⭐ najbitnije
 
@@ -34,6 +34,7 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
   - zona dozvoljenog opsega obojena zeleno
   - izbor perioda: 1 h, 6 h ili 24 h
 - [x] **2.4** Min/max/prosek za izabrani period
+- [x] **2.5 Redizajn (varijanta 1a):** grafik direktno na stranici, bez panela. Na laptopu dve kolone. Linija je obojena po zonama, prekidi su označeni „bez signala“, ima crosshair i statistiku (u opsegu %, van opsega, min i max sa vremenom). Ekran „Nema veze“ se pojavljuje posle 60 s bez odgovora.
 - [ ] **Odluka kasnije:** da li je potrebna istorija koja preživi restart i duža od 24 h. Ako jeste, čuvamo je na internetu (cloud), a to omogućava i gledanje grafika van kuće.
 
 ## Faza 3 — Telegram obaveštenja ⭐ najbitnije
