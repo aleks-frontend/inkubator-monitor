@@ -27,13 +27,13 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
 
 ## Faza 2 — Grafik temperature ⭐ najbitnije
 
-- [ ] **2.1** Pločica pamti merenja u memoriji, jedno na svaki minut, za poslednja 24 h (1440 tačaka).
-- [ ] **2.2** Nova adresa `/istorija` vraća sva sačuvana merenja.
-- [ ] **2.3** Grafik na stranici:
+- [x] **2.1** Pločica pamti merenja u memoriji, jedno na svaki minut, za poslednja 24 h (1440 tačaka).
+- [x] **2.2** Nova adresa `/istorija` vraća sva sačuvana merenja.
+- [x] **2.3** Grafik u panelu koji izlazi odozdo (dugme 📈 Istorija), da glavni ekran ostane veliki brojevi:
   - linija temperature
   - zona dozvoljenog opsega obojena zeleno
   - izbor perioda: 1 h, 6 h ili 24 h
-- [ ] **2.4** Min/max/prosek za izabrani period
+- [x] **2.4** Min/max/prosek za izabrani period
 - [ ] **Odluka kasnije:** da li je potrebna istorija koja preživi restart i duža od 24 h. Ako jeste, čuvamo je na internetu (cloud), a to omogućava i gledanje grafika van kuće.
 
 ## Faza 3 — Telegram obaveštenja ⭐ najbitnije
