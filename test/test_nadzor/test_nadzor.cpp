@@ -1,5 +1,6 @@
 // Testovi logike nadzora. Rade na računaru: `pio test -e native`.
-// Niz merenja sa izmišljenim vremenom ulazi, a proveravamo koje poruke izlaze i da li je uzbuna aktivna.
+// Niz događaja sa izmišljenim vremenom ulazi (paljenje, merenja, akcije korisnika),
+// a proveravamo šta izlazi: poruke i dugmad, da li je uzbuna aktivna i stanje ciklusa.
 #include <unity.h>
 #include <string>
 #include <vector>
@@ -8,6 +9,10 @@
 const uint32_t S = 1000;        // ms u sekundi
 const uint32_t MIN = 60 * S;    // ms u minuti
 const uint32_t KORAK = 2 * S;   // pločica meri na svake 2 s
+
+const time_t T0 = 1796304605;   // 03.12.2026. 14:30:05 po Beogradu (tačno vreme sa interneta)
+const time_t DAN = 24 * 60 * 60;
+const time_t NEPOZNATO = 600;   // pre NTP-a sat pločice kreće od 1970.
 
 // Meri istu temperaturu od `od` do `do_` (uključujući oba kraja) na svake 2 s
 // i vraća sve poruke koje su za to vreme poslate.
@@ -20,11 +25,18 @@ std::vector<std::string> meri(Nadzor& n, uint32_t od, uint32_t do_, float t) {
   return sve;
 }
 
+// Nadzor sa ciklusom koji je upravo počeo: uzbune rade
+Nadzor uCiklusu() {
+  Nadzor n(19.0, 21.0);
+  n.akcija(Akcija::POCNI, T0);
+  return n;
+}
+
 void setUp() {}
 void tearDown() {}
 
 void test_hladno_salje_poruku_tek_posle_30_s() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   meri(n, 0, 10 * S, 20.0);
 
   // 18,5 od 12 s: 28 s kasnije (40 s) još ništa
@@ -39,7 +51,7 @@ void test_hladno_salje_poruku_tek_posle_30_s() {
 }
 
 void test_toplo_salje_poruku_tek_posle_30_s() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   TEST_ASSERT_EQUAL(0, meri(n, 0, 28 * S, 22.34).size());
 
   Odluka o = n.merenje(30 * S, 22.34);
@@ -50,7 +62,7 @@ void test_toplo_salje_poruku_tek_posle_30_s() {
 }
 
 void test_kratak_skok_ne_salje_poruku() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   std::vector<std::string> poruke = meri(n, 0, 10 * S, 20.0);
   // Otvorili smo inkubator na 28 s
   for (const std::string& p : meri(n, 12 * S, 38 * S, 17.0)) poruke.push_back(p);
@@ -59,7 +71,7 @@ void test_kratak_skok_ne_salje_poruku() {
 }
 
 void test_lampica_reaguje_odmah_bez_potvrde() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   TEST_ASSERT_FALSE(n.merenje(0, 20.0).uzbuna);
   TEST_ASSERT_TRUE(n.merenje(2 * S, 18.9).uzbuna);
   TEST_ASSERT_TRUE(n.merenje(4 * S, 21.1).uzbuna);
@@ -68,7 +80,7 @@ void test_lampica_reaguje_odmah_bez_potvrde() {
 }
 
 void test_podsetnik_na_15_min_sa_trajanjem() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   // Hladno od 0 s, poruka u 30 s; uzbuna se računa od 0 s
   TEST_ASSERT_EQUAL(1, meri(n, 0, 30 * S, 18.0).size());
 
@@ -89,7 +101,7 @@ void test_podsetnik_na_15_min_sa_trajanjem() {
 }
 
 void test_povratak_u_red_javlja_trajanje_uzbune() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   meri(n, 0, 47 * MIN - 2 * S, 22.0);  // toplo od 0 s
 
   // Nazad u opsegu od 47 min; poruka tek posle 30 s
@@ -105,7 +117,7 @@ void test_povratak_u_red_javlja_trajanje_uzbune() {
 }
 
 void test_histereza_pri_povratku_u_opseg() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   meri(n, 0, 30 * S, 21.5);  // poslata uzbuna „toplo“
 
   // 20,9 je u opsegu, ali ne 0,2 °C dublje: uzbuna ostaje, nema poruke „sve je u redu“
@@ -119,14 +131,14 @@ void test_histereza_pri_povratku_u_opseg() {
 }
 
 void test_histereza_i_za_hladno() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   meri(n, 0, 30 * S, 18.5);  // poslata uzbuna „hladno“
   TEST_ASSERT_EQUAL(0, meri(n, 32 * S, 10 * MIN, 19.1).size());
   TEST_ASSERT_EQUAL(1, meri(n, 10 * MIN + 2 * S, 11 * MIN, 19.3).size());
 }
 
 void test_minus_127_je_greska_senzora() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   TEST_ASSERT_TRUE(Nadzor::greskaSenzora(-127.0));
   TEST_ASSERT_TRUE(n.merenje(0, -127.0).uzbuna);
   TEST_ASSERT_EQUAL(0, meri(n, 2 * S, 28 * S, -127.0).size());
@@ -137,7 +149,7 @@ void test_minus_127_je_greska_senzora() {
 }
 
 void test_85_je_greska_senzora_a_ne_toplo() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   TEST_ASSERT_TRUE(Nadzor::greskaSenzora(85.0));
   TEST_ASSERT_FALSE(Nadzor::greskaSenzora(84.9));
   std::vector<std::string> poruke = meri(n, 0, 30 * S, 85.0);
@@ -146,7 +158,7 @@ void test_85_je_greska_senzora_a_ne_toplo() {
 }
 
 void test_greska_senzora_pa_povratak_u_red() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   meri(n, 0, 5 * MIN, -127.0);
   std::vector<std::string> poruke = meri(n, 5 * MIN + 2 * S, 6 * MIN, 20.0);
   TEST_ASSERT_EQUAL(1, poruke.size());
@@ -155,7 +167,7 @@ void test_greska_senzora_pa_povratak_u_red() {
 }
 
 void test_podsetnik_za_gresku_senzora_nema_temperaturu() {
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   std::vector<std::string> poruke = meri(n, 0, 15 * MIN + 30 * S, 85.0);
   TEST_ASSERT_EQUAL(2, poruke.size());
   TEST_ASSERT_EQUAL_STRING(
@@ -165,7 +177,7 @@ void test_podsetnik_za_gresku_senzora_nema_temperaturu() {
 
 void test_vreme_prelazi_preko_nule() {
   // millis() se vrati na 0 posle ~49 dana; potvrda od 30 s i dalje važi
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   uint32_t pocetak = UINT32_MAX - 10 * S;
   for (uint32_t i = 0; i < 14; i++) {
     TEST_ASSERT_EQUAL(0, n.merenje(pocetak + i * KORAK, 18.0).poruke.size());  // do +26 s
@@ -176,14 +188,206 @@ void test_vreme_prelazi_preko_nule() {
 void test_temperatura_u_poruci_zaokruzuje_polovinu_navise() {
   // Senzor meri u koracima od 0,0625 °C, pa su 21,25 i 18,75 česta merenja.
   // Arduino String(v, 1) zaokružuje polovinu naviše (21,25 -> 21,3), pa tako i poruke.
-  Nadzor n(19.0, 21.0);
+  Nadzor n = uCiklusu();
   std::vector<std::string> poruke = meri(n, 0, 30 * S, 21.25);
   TEST_ASSERT_EQUAL(1, poruke.size());
   TEST_ASSERT_EQUAL(0, poruke[0].find("🔥 Prevruće je: 21,3 °C"));
 
-  Nadzor m(19.0, 21.0);
+  Nadzor m = uCiklusu();
   poruke = meri(m, 0, 30 * S, 18.75);
   TEST_ASSERT_EQUAL(0, poruke[0].find("🥶 Prehladno je: 18,8 °C"));
+}
+
+// ---- Ciklus inkubacije ----
+
+void test_bez_ciklusa_nema_uzbuna() {
+  Nadzor n(19.0, 21.0);
+  TEST_ASSERT_EQUAL(0, meri(n, 0, 20 * MIN, 15.0).size());   // hladno
+  TEST_ASSERT_EQUAL(0, meri(n, 20 * MIN, 40 * MIN, -127.0).size());  // senzor ne radi
+  TEST_ASSERT_FALSE(n.merenje(40 * MIN + 2 * S, 15.0).uzbuna);  // lampica: sve mirno
+}
+
+void test_pocni_pokrece_ciklus_i_uzbune() {
+  Nadzor n(19.0, 21.0);
+  Odgovor o = n.akcija(Akcija::POCNI, T0);
+  TEST_ASSERT_TRUE(o.promena);
+  TEST_ASSERT_EQUAL_STRING(
+      "▶️ Ciklus je počeo, dan 1 od 21.\nPratim temperaturu (cilj 19–21 °C) i javljam uzbune.",
+      o.tekst.c_str());
+  TEST_ASSERT_EQUAL(1, meri(n, 0, 30 * S, 15.0).size());
+}
+
+void test_ponovljeno_pocni_kaze_koji_je_dan() {
+  Nadzor n = uCiklusu();
+  Odgovor o = n.akcija(Akcija::POCNI, T0 + 4 * DAN + 3 * 3600);
+  TEST_ASSERT_FALSE(o.promena);
+  TEST_ASSERT_EQUAL_STRING("ℹ️ Ciklus već traje, dan 5 od 21.", o.tekst.c_str());
+}
+
+void test_dan_ciklusa_se_menja_svaka_24_h_od_pocetka() {
+  Nadzor n = uCiklusu();
+  TEST_ASSERT_EQUAL_STRING("ℹ️ Ciklus već traje, dan 1 od 21.",
+                           n.akcija(Akcija::POCNI, T0 + DAN - 1).tekst.c_str());
+  TEST_ASSERT_EQUAL_STRING("ℹ️ Ciklus već traje, dan 2 od 21.",
+                           n.akcija(Akcija::POCNI, T0 + DAN).tekst.c_str());
+  TEST_ASSERT_EQUAL_STRING("ℹ️ Ciklus već traje, dan 21 od 21.",
+                           n.akcija(Akcija::POCNI, T0 + 21 * DAN - 1).tekst.c_str());
+}
+
+void test_zavrsi_zatvara_ciklus_i_gasi_uzbune() {
+  Nadzor n = uCiklusu();
+  TEST_ASSERT_EQUAL(1, meri(n, 0, 30 * S, 15.0).size());  // uzbuna „hladno“ traje
+
+  Odgovor o = n.akcija(Akcija::ZAVRSI, T0 + 20 * DAN + 3600);
+  TEST_ASSERT_TRUE(o.promena);
+  TEST_ASSERT_EQUAL_STRING(
+      "⏹ Ciklus je završen, dan 21 od 21.\n"
+      "Uzbune su isključene, a merenje i grafik rade i dalje.",
+      o.tekst.c_str());
+
+  // Ni podsetnik, ni „sve je u redu“, a lampica je mirna
+  TEST_ASSERT_EQUAL(0, meri(n, 32 * S, 60 * MIN, 15.0).size());
+  TEST_ASSERT_FALSE(n.merenje(60 * MIN + 2 * S, 15.0).uzbuna);
+}
+
+void test_novi_ciklus_ne_nasledjuje_staru_uzbunu() {
+  Nadzor n = uCiklusu();
+  meri(n, 0, 30 * S, 15.0);  // uzbuna „hladno“
+  n.akcija(Akcija::ZAVRSI, T0 + DAN);
+  n.akcija(Akcija::POCNI, T0 + 2 * DAN);
+  // U opsegu je: nema poruke „sve je opet u redu“ za uzbunu iz prošlog ciklusa
+  TEST_ASSERT_EQUAL(0, meri(n, 32 * S, 10 * MIN, 20.0).size());
+}
+
+void test_zavrsi_bez_ciklusa_samo_objasni() {
+  Nadzor n(19.0, 21.0);
+  Odgovor o = n.akcija(Akcija::ZAVRSI, T0);
+  TEST_ASSERT_FALSE(o.promena);
+  TEST_ASSERT_EQUAL_STRING("ℹ️ Nema aktivnog ciklusa, nema šta da se završi.", o.tekst.c_str());
+}
+
+void test_ciklus_prezivi_restart() {
+  Nadzor pre = uCiklusu();
+  Ciklus sacuvano = pre.ciklus();  // ide u NVS
+
+  Nadzor posle(19.0, 21.0);        // restart: novi nadzor
+  posle.obnovi(sacuvano);
+  TEST_ASSERT_EQUAL(1, meri(posle, 0, 30 * S, 15.0).size());  // uzbune rade
+  TEST_ASSERT_EQUAL_STRING("ℹ️ Ciklus već traje, dan 5 od 21.",
+                           posle.akcija(Akcija::POCNI, T0 + 4 * DAN).tekst.c_str());
+}
+
+void test_bez_ciklusa_posle_restarta_i_dalje_nema_ciklusa() {
+  Nadzor pre = uCiklusu();
+  pre.akcija(Akcija::ZAVRSI, T0 + DAN);
+
+  Nadzor posle(19.0, 21.0);
+  posle.obnovi(pre.ciklus());
+  TEST_ASSERT_EQUAL(0, meri(posle, 0, 30 * S, 15.0).size());
+}
+
+void test_paljenje_bez_ciklusa_nudi_dugme_pocni() {
+  Nadzor n(19.0, 21.0);
+  Odgovor o = n.paljenje(T0, true);
+  TEST_ASSERT_EQUAL_STRING("🔌 Uključen sam. Nema aktivnog ciklusa. Da li počinjemo?",
+                           o.tekst.c_str());
+  TEST_ASSERT_EQUAL(1, o.dugmad.size());
+  TEST_ASSERT_EQUAL_STRING("▶️ Počni ciklus", o.dugmad[0].tekst.c_str());
+
+  // Pritisak na dugme počinje ciklus
+  Akcija a;
+  TEST_ASSERT_TRUE(akcijaIzPodatka(o.dugmad[0].podatak, a));
+  TEST_ASSERT_TRUE(n.akcija(a, T0 + 60).promena);
+  TEST_ASSERT_EQUAL(1, meri(n, 0, 30 * S, 15.0).size());
+}
+
+void test_paljenje_u_ciklusu_kaze_dan() {
+  Nadzor n = uCiklusu();
+  Odgovor o = n.paljenje(T0 + 4 * DAN, true);
+  TEST_ASSERT_EQUAL_STRING(
+      "🔌 Uključen sam. Ciklus se nastavlja, dan 5 od 21.\nPratim temperaturu (cilj 19–21 °C).",
+      o.tekst.c_str());
+  TEST_ASSERT_EQUAL(0, o.dugmad.size());
+}
+
+void test_poruka_pri_restartu_razlikuje_se_od_ukljucenja() {
+  Nadzor n(19.0, 21.0);
+  TEST_ASSERT_EQUAL_STRING("🔄 Restartovao sam se. Nema aktivnog ciklusa. Da li počinjemo?",
+                           n.paljenje(T0, false).tekst.c_str());
+}
+
+void test_paljenje_u_ciklusu_bez_tacnog_vremena() {
+  Nadzor n = uCiklusu();
+  TEST_ASSERT_EQUAL_STRING(
+      "🔌 Uključen sam. Ciklus se nastavlja.\nPratim temperaturu (cilj 19–21 °C).",
+      n.paljenje(NEPOZNATO, true).tekst.c_str());
+}
+
+void test_nepoznat_podatak_dugmeta_nije_akcija() {
+  Akcija a;
+  TEST_ASSERT_FALSE(akcijaIzPodatka("nesto", a));
+}
+
+void test_pocni_pre_tacnog_vremena_trazi_novi_pokusaj() {
+  // Bez tačnog vremena ne bi mogao da se broji dan ciklusa, ni posle restarta
+  Nadzor n(19.0, 21.0);
+  Odgovor o = n.akcija(Akcija::POCNI, NEPOZNATO);
+  TEST_ASSERT_FALSE(o.promena);
+  TEST_ASSERT_EQUAL_STRING(
+      "⏳ Još ne znam tačno vreme, pa ne mogu da brojim dane ciklusa. Pokušaj ponovo za minut.",
+      o.tekst.c_str());
+  TEST_ASSERT_EQUAL(1, o.dugmad.size());
+  TEST_ASSERT_EQUAL_STRING("▶️ Počni ciklus", o.dugmad[0].tekst.c_str());
+}
+
+void test_bez_tacnog_vremena_poruke_su_bez_dana() {
+  // Restart u ciklusu, a NTP još nije stigao: dan nije poznat, ali Završi radi
+  Nadzor n = uCiklusu();
+  TEST_ASSERT_EQUAL_STRING("ℹ️ Ciklus već traje.",
+                           n.akcija(Akcija::POCNI, NEPOZNATO).tekst.c_str());
+  Odgovor o = n.akcija(Akcija::ZAVRSI, NEPOZNATO);
+  TEST_ASSERT_TRUE(o.promena);
+  TEST_ASSERT_EQUAL_STRING(
+      "⏹ Ciklus je završen.\nUzbune su isključene, a merenje i grafik rade i dalje.",
+      o.tekst.c_str());
+}
+
+void test_status_u_ciklusu_nudi_zavrsi() {
+  Nadzor n = uCiklusu();
+  Odgovor o = n.status(T0 + 4 * DAN, 20.34);
+  TEST_ASSERT_EQUAL_STRING(
+      "📋 Ciklus aktivan, dan 5 od 21. Uzbune su uključene.\n"
+      "🐥 20,3 °C, u opsegu (cilj 19–21 °C)",
+      o.tekst.c_str());
+  TEST_ASSERT_EQUAL(1, o.dugmad.size());
+  TEST_ASSERT_EQUAL_STRING("⏹ Završi ciklus", o.dugmad[0].tekst.c_str());
+
+  // Pritisak na dugme završava ciklus
+  Akcija a;
+  TEST_ASSERT_TRUE(akcijaIzPodatka(o.dugmad[0].podatak, a));
+  TEST_ASSERT_TRUE(n.akcija(a, T0 + 4 * DAN).promena);
+  TEST_ASSERT_EQUAL(0, meri(n, 0, 30 * S, 15.0).size());
+}
+
+void test_status_bez_ciklusa_nudi_pocni() {
+  Nadzor n(19.0, 21.0);
+  Odgovor o = n.status(T0, 15.0);
+  TEST_ASSERT_EQUAL_STRING(
+      "📋 Nema aktivnog ciklusa. Uzbune su isključene.\n"
+      "🥶 15 °C, ispod opsega (cilj 19–21 °C)",
+      o.tekst.c_str());
+  TEST_ASSERT_EQUAL(1, o.dugmad.size());
+  TEST_ASSERT_EQUAL_STRING("▶️ Počni ciklus", o.dugmad[0].tekst.c_str());
+}
+
+void test_temp_pokazuje_dan_ciklusa() {
+  Nadzor n = uCiklusu();
+  TEST_ASSERT_EQUAL_STRING("🔥 21,5 °C, iznad opsega (cilj 19–21 °C)\n📋 Ciklus aktivan, dan 5 od 21.",
+                           n.temp(T0 + 4 * DAN, 21.5).c_str());
+  Nadzor bez(19.0, 21.0);
+  TEST_ASSERT_EQUAL_STRING("🙈 Senzor se ne javlja, ne znam temperaturu (cilj 19–21 °C).\n"
+                           "📋 Nema aktivnog ciklusa.",
+                           bez.temp(T0, -127.0).c_str());
 }
 
 int main() {
@@ -202,5 +406,24 @@ int main() {
   RUN_TEST(test_podsetnik_za_gresku_senzora_nema_temperaturu);
   RUN_TEST(test_vreme_prelazi_preko_nule);
   RUN_TEST(test_temperatura_u_poruci_zaokruzuje_polovinu_navise);
+  RUN_TEST(test_bez_ciklusa_nema_uzbuna);
+  RUN_TEST(test_pocni_pokrece_ciklus_i_uzbune);
+  RUN_TEST(test_ponovljeno_pocni_kaze_koji_je_dan);
+  RUN_TEST(test_dan_ciklusa_se_menja_svaka_24_h_od_pocetka);
+  RUN_TEST(test_zavrsi_zatvara_ciklus_i_gasi_uzbune);
+  RUN_TEST(test_novi_ciklus_ne_nasledjuje_staru_uzbunu);
+  RUN_TEST(test_zavrsi_bez_ciklusa_samo_objasni);
+  RUN_TEST(test_ciklus_prezivi_restart);
+  RUN_TEST(test_bez_ciklusa_posle_restarta_i_dalje_nema_ciklusa);
+  RUN_TEST(test_paljenje_bez_ciklusa_nudi_dugme_pocni);
+  RUN_TEST(test_paljenje_u_ciklusu_kaze_dan);
+  RUN_TEST(test_poruka_pri_restartu_razlikuje_se_od_ukljucenja);
+  RUN_TEST(test_paljenje_u_ciklusu_bez_tacnog_vremena);
+  RUN_TEST(test_nepoznat_podatak_dugmeta_nije_akcija);
+  RUN_TEST(test_pocni_pre_tacnog_vremena_trazi_novi_pokusaj);
+  RUN_TEST(test_bez_tacnog_vremena_poruke_su_bez_dana);
+  RUN_TEST(test_status_u_ciklusu_nudi_zavrsi);
+  RUN_TEST(test_status_bez_ciklusa_nudi_pocni);
+  RUN_TEST(test_temp_pokazuje_dan_ciklusa);
   return UNITY_END();
 }

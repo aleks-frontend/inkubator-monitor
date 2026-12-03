@@ -4,6 +4,7 @@
 // Kompajlira se i za ESP32 i za računar (testovi: `pio test -e native`).
 #pragma once
 #include <cstdint>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,31 @@ struct Odluka {
   bool uzbuna = false;              // poslednje merenje je van opsega ili je senzor u kvaru
 };
 
+// Dugme ispod poruke u Telegramu. podatak se vraća kad ga korisnik pritisne.
+struct Dugme {
+  std::string tekst;
+  std::string podatak;
+};
+
+// Odgovor korisniku: poruka sa dugmadima ispod nje
+struct Odgovor {
+  std::string tekst;
+  std::vector<Dugme> dugmad;
+  bool promena = false;  // stanje ciklusa se promenilo: sačuvaj ga odmah
+};
+
+// Stanje ciklusa inkubacije. Malo je i važno: pločica ga čuva (NVS) odmah pri svakoj promeni.
+struct Ciklus {
+  bool aktivan = false;  // false = Nema ciklusa: uzbune su isključene
+  int64_t pocetak = 0;   // Unix vreme početka (s)
+};
+
+// Šta korisnik može da uradi sa ciklusom (dugme ili kucana komanda u Telegramu)
+enum class Akcija { POCNI, ZAVRSI };
+
+// Podatak dugmeta ("pocni", "zavrsi") -> akcija. false ako podatak nije poznat (npr. staro dugme).
+bool akcijaIzPodatka(const std::string& podatak, Akcija& a);
+
 class Nadzor {
  public:
   Nadzor(float donjaGranica, float gornjaGranica);
@@ -20,6 +46,22 @@ class Nadzor {
   // Zove se posle svakog merenja. sadMs je vreme u ms (npr. millis(); prelazak preko nule je u redu),
   // t je temperatura onako kako je senzor vratio (−127 i 85 su greška senzora).
   Odluka merenje(uint32_t sadMs, float t);
+
+  // Sačuvano stanje ciklusa, jednom pri paljenju
+  void obnovi(const Ciklus& c) { ciklus_ = c; }
+  const Ciklus& ciklus() const { return ciklus_; }
+
+  // Poruka pri paljenju pločice. sad je time(nullptr) (pre NTP-a nije poznato, pa nema dana),
+  // ukljucenje = restart zbog uključenja napajanja (inače: obični restart).
+  Odgovor paljenje(time_t sad, bool ukljucenje) const;
+
+  // Odgovori na /status (stanje, dan, temperatura i opseg, uz dugme za sledeći korak)
+  // i /temp (temperatura, pa stanje i dan). t je poslednje merenje.
+  Odgovor status(time_t sad, float t) const;
+  std::string temp(time_t sad, float t) const;
+
+  // Akcija korisnika. sad je time(nullptr).
+  Odgovor akcija(Akcija a, time_t sad);
 
   // −127 (senzor se ne javlja) i 85 (senzor nije stigao da izmeri) nisu prave temperature
   static bool greskaSenzora(float t);
@@ -33,8 +75,12 @@ class Nadzor {
 
   Stanje trenutnoStanje(float t) const;
   std::string opisUzbune(Stanje s, float t) const;
+  std::string danTekst(time_t sad) const;
+  std::string stanjeTekst(time_t sad) const;
+  std::string temperaturaTekst(float t) const;
 
   float donja_, gornja_;
+  Ciklus ciklus_;
   Stanje prijavljeno_ = U_REDU;  // stanje o kome smo poslednji put poslali poruku
   Stanje kandidat_ = U_REDU;     // stanje koje trenutno merimo, ali još nije potvrđeno
   uint32_t kandidatOd_ = 0;

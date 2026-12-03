@@ -8,6 +8,7 @@
 #include "vreme.h"
 #include "istorija.h"
 #include "skladiste.h"
+#include <Preferences.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
 
@@ -52,8 +53,14 @@ float zbirMinuta = 0;                         // zbir ispravnih merenja u ovom m
 int brojMerenjaMinuta = 0;
 unsigned long poslednjaTacka = 0;             // kad je upisana poslednja tačka (ms)
 
-// Pravila uzbuna (potvrda, podsetnik, histereza, greška senzora) su u lib/nadzor
+// Pravila uzbuna (potvrda, podsetnik, histereza, greška senzora) i ciklus su u lib/nadzor
 Nadzor nadzor(DONJA_GRANICA, GORNJA_GRANICA);
+
+// Stanje ciklusa se čuva u NVS-u (Preferences) odmah pri svakoj promeni, pa preživi restart.
+Preferences nvs;
+// Poruka pri paljenju čeka tačno vreme (da bi znala dan ciklusa), ali najviše ovoliko
+const unsigned long CEKANJE_VREMENA = 2UL * 60 * 1000;  // ms
+bool pozdravPoslat = false;
 
 // Stranica koju telefon dobije. Sama sebi traži temperaturu na svake 2 s, a istoriju na svaki minut.
 // Grafik crta sama (SVG), bez spoljnih biblioteka, pa radi i kad mreža nema internet.
@@ -593,17 +600,54 @@ void izmeriIIspisi() {
   Serial.println("\033[0m");        // vrati normalnu boju
 }
 
-String broj(float v) { return Nadzor::broj(v).c_str(); }  // 20.34 -> "20,3"
-String opseg() { return nadzor.opseg().c_str(); }          // "(cilj 19–21 °C)"
+// Stanje ciklusa u NVS: prvo početak, pa „aktivan“. Ako struja nestane između dva upisa,
+// ostaje staro stanje ciklusa, a ne aktivan ciklus sa pogrešnim danom.
+void sacuvajCiklus() {
+  const Ciklus& c = nadzor.ciklus();
+  nvs.putLong64("pocetak", c.pocetak);
+  nvs.putBool("aktivan", c.aktivan);
+}
 
-// Odgovor na /temp u Telegramu (poziva ga telegram.cpp)
-String odgovorNaTemp() {
-  float t = poslednjaTemp;
-  if (t == DEVICE_DISCONNECTED_C) return "🙈 Senzor se ne javlja, ne znam temperaturu.";
-  String ikonica = t < DONJA_GRANICA ? "🥶" : t > GORNJA_GRANICA ? "🔥" : "🐥";
-  String gde = t < DONJA_GRANICA ? "ispod opsega" : t > GORNJA_GRANICA ? "iznad opsega" : "u opsegu";
-  return ikonica + " " + broj(t) + " °C, " + gde + " " + opseg() +
-         "\nGrafik: http://" + IME_UREDJAJA + ".local";
+void ucitajCiklus() {
+  nvs.begin("ciklus", false);
+  Ciklus c;
+  c.pocetak = nvs.getLong64("pocetak", 0);
+  c.aktivan = nvs.getBool("aktivan", false);
+  nadzor.obnovi(c);
+  Serial.println(c.aktivan ? "Ciklus: aktivan" : "Ciklus: nema ga");
+}
+
+void posalji(const Odgovor& o) { posaljiTelegram(o.tekst.c_str(), o.dugmad); }
+
+// Komande i dugmad iz Telegrama (vlasnikov chat; ostalo je odbacio telegram.cpp)
+void obradiKomande() {
+  Komanda k;
+  while (uzmiKomandu(k)) {
+    time_t sad = time(nullptr);
+    switch (k) {
+      case Komanda::TEMP:
+        posaljiTelegram(String(nadzor.temp(sad, poslednjaTemp).c_str()) +
+                        "\nGrafik: http://" + IME_UREDJAJA + ".local");
+        break;
+      case Komanda::STATUS:
+        posalji(nadzor.status(sad, poslednjaTemp));
+        break;
+      case Komanda::POCNI:
+      case Komanda::ZAVRSI: {
+        Odgovor o = nadzor.akcija(k == Komanda::POCNI ? Akcija::POCNI : Akcija::ZAVRSI, sad);
+        if (o.promena) sacuvajCiklus();
+        posalji(o);
+        break;
+      }
+    }
+  }
+}
+
+// Poruka pri paljenju, kad stigne tačno vreme (ili posle CEKANJE_VREMENA bez njega)
+void pozdravi() {
+  if (pozdravPoslat || (!vremeStiglo && millis() < CEKANJE_VREMENA)) return;
+  pozdravPoslat = true;
+  posalji(nadzor.paljenje(time(nullptr), esp_reset_reason() == ESP_RST_POWERON));
 }
 
 // Zove se posle svakog merenja: nadzor odlučuje o lampici i šta šaljemo na Telegram
@@ -718,6 +762,7 @@ void setup() {
 
   fles.pokreni();                   // istorija sa fleša: grafik nastavlja gde je stao
   istorija.ucitaj();
+  ucitajCiklus();                   // da li ciklus traje i od kada
 
   WiFi.mode(WIFI_STA);              // STA = klijent, kao telefon
   WiFi.setHostname(IME_UREDJAJA);   // ime koje se vidi i u ruteru
@@ -729,17 +774,13 @@ void setup() {
   server.begin();
 
   pokreniTelegram();
-  // Pošalje se čim se pločica poveže na WiFi. Tako saznaš da je nestajalo struje.
-  String razlog = (esp_reset_reason() == ESP_RST_POWERON)
-                      ? "🔌 Pločica je uključena (ili se vratila struja)."
-                      : "🔄 Pločica se restartovala.";
-  posaljiTelegram(razlog + "\nPratim temperaturu " + opseg() + ". Pošalji /temp za trenutnu.");
 }
 
 void loop() {
   proveriWiFi();                    // poveži se / ponovo se poveži, bez čekanja
   server.handleClient();            // odgovori telefonu ako nešto traži
   treptiLampicom();                 // signalna lampica
+  obradiKomande();                  // Počni / Završi / status iz Telegrama
 
   // Meri na svake 2 sekunde, ali bez delay(): da server za to vreme ne bi "spavao"
   if (millis() - poslednjeMerenje >= 2000) {
@@ -747,6 +788,7 @@ void loop() {
     izmeriIIspisi();
     proveriUzbunu(poslednjaTemp);   // Telegram poruka ako treba
     proveriVreme();                 // da li je stiglo tačno vreme
+    pozdravi();                     // poruka pri paljenju (jednom)
   }
 
   // Jednom u minutu upiši prosek u istoriju za grafik
