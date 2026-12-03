@@ -12,6 +12,7 @@
 struct Odluka {
   std::vector<std::string> poruke;  // za Telegram, redom
   bool uzbuna = false;              // poslednje merenje je van opsega ili je senzor u kvaru
+  bool promena = false;             // faza ciklusa se promenila (kraj zagrevanja): sačuvaj je odmah
 };
 
 // Dugme ispod poruke u Telegramu. podatak se vraća kad ga korisnik pritisne.
@@ -27,10 +28,16 @@ struct Odgovor {
   bool promena = false;  // stanje ciklusa se promenilo: sačuvaj ga odmah
 };
 
+// Faza ciklusa inkubacije:
+//   NEMA_CIKLUSA ──[Počni]──▶ ZAGREVANJE ──(uđe u opseg)──▶ AKTIVAN (dan X od 21) ──[Završi]──▶ NEMA_CIKLUSA
+enum class Faza : uint8_t { NEMA_CIKLUSA = 0, ZAGREVANJE = 1, AKTIVAN = 2 };
+
 // Stanje ciklusa inkubacije. Malo je i važno: pločica ga čuva (NVS) odmah pri svakoj promeni.
 struct Ciklus {
-  bool aktivan = false;  // false = Nema ciklusa: uzbune su isključene
-  int64_t pocetak = 0;   // Unix vreme početka (s)
+  Faza faza = Faza::NEMA_CIKLUSA;  // Nema ciklusa: uzbune su isključene
+  // Unix vreme (s): u zagrevanju kad je počelo (za rok), u aktivnom ciklusu početak dana 1
+  int64_t pocetak = 0;
+  bool traje() const { return faza != Faza::NEMA_CIKLUSA; }  // zagrevanje ili aktivan
 };
 
 // Period kad pločica nije radila: od poslednjeg sačuvanog znaka života do paljenja.
@@ -59,8 +66,9 @@ class Nadzor {
   Nadzor(float donjaGranica, float gornjaGranica);
 
   // Zove se posle svakog merenja. sadMs je vreme u ms (npr. millis(); prelazak preko nule je u redu),
+  // sad je time(nullptr) (rok zagrevanja i početak ciklusa; pre NTP-a nije poznato),
   // t je temperatura onako kako je senzor vratio (−127 i 85 su greška senzora).
-  Odluka merenje(uint32_t sadMs, float t);
+  Odluka merenje(uint32_t sadMs, time_t sad, float t);
 
   // Sačuvano stanje ciklusa, jednom pri paljenju
   void obnovi(const Ciklus& c) { ciklus_ = c; }
@@ -91,10 +99,12 @@ class Nadzor {
   enum Stanje { U_REDU, HLADNO, TOPLO, BEZ_SENZORA };
 
   Stanje trenutnoStanje(float t) const;
-  std::string opisUzbune(Stanje s, float t) const;
+  std::string opisUzbune(Stanje s, time_t sad, float t) const;
   std::string danTekst(time_t sad) const;
   std::string stanjeTekst(time_t sad) const;
+  std::string trajanjeZagrevanja(time_t sad) const;
   std::string temperaturaTekst(float t) const;
+  void proveriKrajZagrevanja(uint32_t sadMs, time_t sad, float t, Odluka& odluka);
 
   float donja_, gornja_;
   Ciklus ciklus_;
@@ -103,4 +113,7 @@ class Nadzor {
   uint32_t kandidatOd_ = 0;
   uint32_t pocetakUzbune_ = 0;
   uint32_t poslednjeUpozorenje_ = 0;
+  // Zagrevanje: temperatura je u opsegu od kandidatZaKrajOd_, kraj čeka potvrdu kao i uzbune
+  bool kandidatZaKraj_ = false;
+  uint32_t kandidatZaKrajOd_ = 0;
 };

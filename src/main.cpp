@@ -676,21 +676,27 @@ void izmeriIIspisi() {
   Serial.println("\033[0m");        // vrati normalnu boju
 }
 
-// Stanje ciklusa u NVS: prvo početak, pa „aktivan“. Ako struja nestane između dva upisa,
-// ostaje staro stanje ciklusa, a ne aktivan ciklus sa pogrešnim danom.
+// Stanje ciklusa u NVS: prvo početak, pa faza. Ako struja nestane između dva upisa,
+// ostaje stara faza (npr. zagrevanje sa novim početkom), a ne aktivan ciklus sa pogrešnim danom.
 void sacuvajCiklus() {
   const Ciklus& c = nadzor.ciklus();
   nvs.putLong64("pocetak", c.pocetak);
-  nvs.putBool("aktivan", c.aktivan);
+  nvs.putUChar("faza", (uint8_t)c.faza);
+  nvs.remove("aktivan");  // stari zapis (pre zagrevanja): faza ga zamenjuje
 }
 
 void ucitajCiklus() {
   nvs.begin("ciklus", false);
   Ciklus c;
   c.pocetak = nvs.getLong64("pocetak", 0);
-  c.aktivan = nvs.getBool("aktivan", false);
+  // Ciklus sačuvan pre nego što je postojalo zagrevanje ima samo „aktivan“
+  uint8_t staraFaza = (uint8_t)(nvs.getBool("aktivan", false) ? Faza::AKTIVAN : Faza::NEMA_CIKLUSA);
+  uint8_t faza = nvs.getUChar("faza", staraFaza);
+  c.faza = faza <= (uint8_t)Faza::AKTIVAN ? (Faza)faza : Faza::NEMA_CIKLUSA;
   nadzor.obnovi(c);
-  Serial.println(c.aktivan ? "Ciklus: aktivan" : "Ciklus: nema ga");
+  Serial.println(c.faza == Faza::AKTIVAN      ? "Ciklus: aktivan"
+                 : c.faza == Faza::ZAGREVANJE ? "Ciklus: zagrevanje"
+                                              : "Ciklus: nema ga");
 }
 
 void posalji(const Odgovor& o) { posaljiTelegram(o.tekst.c_str(), o.dugmad); }
@@ -745,8 +751,9 @@ void pozdravi() {
 
 // Zove se posle svakog merenja: nadzor odlučuje o lampici i šta šaljemo na Telegram
 void proveriUzbunu(float t) {
-  Odluka odluka = nadzor.merenje(millis(), t);
+  Odluka odluka = nadzor.merenje(millis(), time(nullptr), t);
   uzbuna = odluka.uzbuna;
+  if (odluka.promena) sacuvajCiklus();  // kraj zagrevanja: faza i početak dana 1
   for (const std::string& poruka : odluka.poruke) posaljiTelegram(poruka.c_str());
 }
 

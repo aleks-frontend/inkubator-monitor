@@ -7,6 +7,10 @@ static const uint32_t POTVRDA = 30000;                 // ms (30 s)
 static const uint32_t PONAVLJANJE = 15UL * 60 * 1000;  // ms: podsetnik na 15 min dok uzbuna traje
 static const float HISTEREZA = 0.2;                    // °C: za povratak u red treba ući malo dublje u opseg
 
+// Inkubator se zagreva satima; ako ni posle ovoliko nije u opsegu, grejač verovatno ne radi
+static const int64_t SAT = 60 * 60;                  // s
+static const int64_t ROK_ZAGREVANJA = 6 * SAT;
+
 static const int DANA_CIKLUSA = 21;   // koliko traje inkubacija kokošjih jaja
 static const time_t DAN = 24 * 60 * 60;  // s
 // Pločica čuva znak života na svaki minut, a restart traje sekunde: duži razmak je period
@@ -42,8 +46,12 @@ static std::string trajanjeMinuta(uint64_t min) {
   return std::to_string(min / 60) + " h " + std::to_string(min % 60) + " min";
 }
 
-std::string Nadzor::opisUzbune(Stanje s, float t) const {
+std::string Nadzor::opisUzbune(Stanje s, time_t sad, float t) const {
   std::string temp = greskaSenzora(t) ? "" : ": " + broj(t) + " °C " + opseg();
+  // Hladno u zagrevanju javlja se tek posle roka: grejač verovatno ne radi
+  if (s == HLADNO && ciklus_.faza == Faza::ZAGREVANJE)
+    return "⏰ Inkubator se zagreva već " + std::to_string((sad - ciklus_.pocetak) / SAT) +
+           " h, a temperatura je i dalje ispod opsega" + temp + "\nProveri grejač!";
   if (s == TOPLO) return "🔥 Prevruće je" + temp + "\nPilići se kuvaju, proveri grejač!";
   if (s == HLADNO) return "🥶 Prehladno je" + temp + "\nPilićima je zima, proveri grejač!";
   return "🙈 Senzor se ne javlja! Proveri žice termometra.";
@@ -76,9 +84,16 @@ static Dugme dugmePocni() { return {"▶️ Počni ciklus", POCNI}; }
 static Dugme dugmeZavrsi() { return {"⏹ Završi ciklus", ZAVRSI}; }
 static Dugme dugmeNastavi() { return {"▶️ Nastavi", NASTAVI}; }
 
-// "Ciklus aktivan, dan 5 od 21" ili "Nema aktivnog ciklusa"
+// "Ciklus aktivan, dan 5 od 21", "Zagrevanje, traje 2 h 5 min" ili "Nema aktivnog ciklusa"
 std::string Nadzor::stanjeTekst(time_t sad) const {
-  return ciklus_.aktivan ? "Ciklus aktivan" + danTekst(sad) : "Nema aktivnog ciklusa";
+  if (ciklus_.faza == Faza::ZAGREVANJE) return "Zagrevanje" + trajanjeZagrevanja(sad);
+  return ciklus_.traje() ? "Ciklus aktivan" + danTekst(sad) : "Nema aktivnog ciklusa";
+}
+
+// ", traje 2 h 5 min" od „Počni“. Prazno dok tačno vreme nije poznato.
+std::string Nadzor::trajanjeZagrevanja(time_t sad) const {
+  if (!vremeJePoznato(sad) || sad < ciklus_.pocetak) return "";
+  return ", traje " + trajanjeMinuta((uint64_t)(sad - ciklus_.pocetak) / 60);
 }
 
 // "🐥 20,3 °C, u opsegu (cilj 19–21 °C)"
@@ -91,9 +106,12 @@ std::string Nadzor::temperaturaTekst(float t) const {
 
 Odgovor Nadzor::status(time_t sad, float t) const {
   Odgovor o;
-  o.tekst = "📋 " + stanjeTekst(sad) + ". Uzbune su " +
-            (ciklus_.aktivan ? "uključene" : "isključene") + ".\n" + temperaturaTekst(t);
-  o.dugmad.push_back(ciklus_.aktivan ? dugmeZavrsi() : dugmePocni());
+  const char* uzbune = ciklus_.faza == Faza::ZAGREVANJE
+                           ? "uključene, osim „hladno“ dok temperatura ne uđe u opseg"
+                       : ciklus_.traje() ? "uključene"
+                                         : "isključene";
+  o.tekst = "📋 " + stanjeTekst(sad) + ". Uzbune su " + uzbune + ".\n" + temperaturaTekst(t);
+  o.dugmad.push_back(ciklus_.traje() ? dugmeZavrsi() : dugmePocni());
   return o;
 }
 
@@ -128,13 +146,18 @@ Pozdrav Nadzor::paljenje(time_t sad, uint32_t sadMs, bool ukljucenje,
   } else {
     o.tekst = ukljucenje ? "🔌 Uključen sam. " : "🔄 Restartovao sam se. ";
   }
-  if (!ciklus_.aktivan) {
+  if (!ciklus_.traje()) {
     o.tekst += "Nema aktivnog ciklusa. Da li počinjemo?";
     o.dugmad.push_back(dugmePocni());
     return p;
   }
-  o.tekst += "Ciklus se nastavlja" + danTekst(sad) + ".\nPratim temperaturu " + opseg() + ".";
-  // Možda je inkubator namerno ugašen na kraju ciklusa: ponudi da se ciklus završi
+  if (ciklus_.faza == Faza::ZAGREVANJE) {
+    o.tekst += "Zagrevanje se nastavlja" + trajanjeZagrevanja(sad) +
+               ".\nJaviću kad temperatura uđe u opseg " + opseg() + ".";
+  } else {
+    o.tekst += "Ciklus se nastavlja" + danTekst(sad) + ".\nPratim temperaturu " + opseg() + ".";
+  }
+  // Možda je inkubator namerno ugašen (kraj ciklusa ili odustajanje): ponudi da se ciklus završi
   if (strujaSeVratila) {
     o.dugmad.push_back(dugmeZavrsi());
     o.dugmad.push_back(dugmeNastavi());
@@ -142,9 +165,10 @@ Pozdrav Nadzor::paljenje(time_t sad, uint32_t sadMs, bool ukljucenje,
   return p;
 }
 
-// ", dan 5 od 21": prvih 24 h od početka je dan 1. Prazno dok tačno vreme nije poznato.
+// ", dan 5 od 21": prvih 24 h od početka je dan 1. Prazno dok tačno vreme nije poznato,
+// i dok traje zagrevanje (dan 1 počinje kad se ono završi).
 std::string Nadzor::danTekst(time_t sad) const {
-  if (!vremeJePoznato(sad)) return "";
+  if (ciklus_.faza != Faza::AKTIVAN || !vremeJePoznato(sad)) return "";
   int64_t proslo = sad > ciklus_.pocetak ? sad - ciklus_.pocetak : 0;
   return ", dan " + std::to_string(proslo / DAN + 1) + " od " + std::to_string(DANA_CIKLUSA);
 }
@@ -152,7 +176,11 @@ std::string Nadzor::danTekst(time_t sad) const {
 Odgovor Nadzor::akcija(Akcija a, time_t sad) {
   Odgovor o;
   if (a == Akcija::POCNI) {
-    if (ciklus_.aktivan) {
+    if (ciklus_.faza == Faza::ZAGREVANJE) {
+      o.tekst = "ℹ️ Ciklus već traje: zagrevanje" + trajanjeZagrevanja(sad) + ".";
+      return o;
+    }
+    if (ciklus_.traje()) {
       o.tekst = "ℹ️ Ciklus već traje" + danTekst(sad) + ".";
       return o;
     }
@@ -162,62 +190,94 @@ Odgovor Nadzor::akcija(Akcija a, time_t sad) {
       o.dugmad.push_back(dugmePocni());
       return o;
     }
-    ciklus_.aktivan = true;
+    // Inkubator je na početku hladan satima: prvo se zagreva
+    ciklus_.faza = Faza::ZAGREVANJE;
     ciklus_.pocetak = sad;
+    kandidatZaKraj_ = false;  // novo zagrevanje ima svoju potvrdu
     o.promena = true;
-    o.tekst = "▶️ Ciklus je počeo" + danTekst(sad) + ".\nPratim temperaturu " + opseg() +
-              " i javljam uzbune.";
+    o.tekst = "▶️ Ciklus je počeo, inkubator se zagreva.\nJaviću kad temperatura uđe u opseg " +
+              opseg() + ". Do tada ne javljam da je hladno, a ostale uzbune rade.";
     return o;
   }
 
   if (a == Akcija::NASTAVI) {  // ništa se ne menja, samo potvrda
-    o.tekst = ciklus_.aktivan ? "👍 Ciklus se nastavlja" + danTekst(sad) + "."
-                              : "ℹ️ Nema aktivnog ciklusa.";
+    o.tekst = ciklus_.faza == Faza::ZAGREVANJE ? "👍 Zagrevanje se nastavlja."
+              : ciklus_.traje()                ? "👍 Ciklus se nastavlja" + danTekst(sad) + "."
+                                               : "ℹ️ Nema aktivnog ciklusa.";
     return o;
   }
 
-  if (!ciklus_.aktivan) {
+  if (!ciklus_.traje()) {
     o.tekst = "ℹ️ Nema aktivnog ciklusa, nema šta da se završi.";
     return o;
   }
   o.tekst = "⏹ Ciklus je završen" + danTekst(sad) + ".\n"
             "Uzbune su isključene, a merenje i grafik rade i dalje.";
-  ciklus_.aktivan = false;
+  ciklus_.faza = Faza::NEMA_CIKLUSA;
   o.promena = true;
   // Uzbuna iz ovog ciklusa se zaboravlja: sledeći ciklus kreće od „sve je u redu“
   prijavljeno_ = kandidat_ = U_REDU;
   return o;
 }
 
-Odluka Nadzor::merenje(uint32_t sad, float t) {
+// Zagrevanje se završava kad temperatura uđe u opseg i ostane u njemu POTVRDA ms.
+// Tada počinje dan 1 i uzbuna „hladno“ radi.
+void Nadzor::proveriKrajZagrevanja(uint32_t sadMs, time_t sad, float t, Odluka& odluka) {
+  if (greskaSenzora(t) || t < donja_ || t > gornja_) {
+    kandidatZaKraj_ = false;
+    return;
+  }
+  if (!kandidatZaKraj_) {
+    kandidatZaKraj_ = true;
+    kandidatZaKrajOd_ = sadMs;
+  }
+  if (sadMs - kandidatZaKrajOd_ < POTVRDA) return;
+
+  ciklus_.faza = Faza::AKTIVAN;
+  // Bez tačnog vremena (restart bez interneta) dan 1 ostaje od „Počni“: dan može da kasni
+  // nekoliko sati, ali nadzor ne sme da čeka NTP
+  if (vremeJePoznato(sad)) ciklus_.pocetak = sad;
+  kandidatZaKraj_ = false;
+  odluka.promena = true;
+  odluka.poruke.push_back("✅ Temperatura je u opsegu, nadzor je aktivan" + danTekst(sad) + ".");
+}
+
+Odluka Nadzor::merenje(uint32_t sadMs, time_t sad, float t) {
   Odluka odluka;
-  if (!ciklus_.aktivan) return odluka;  // nema ciklusa: merimo, ali ne uzbunjujemo
+  if (!ciklus_.traje()) return odluka;  // nema ciklusa: merimo, ali ne uzbunjujemo
+
+  if (ciklus_.faza == Faza::ZAGREVANJE) proveriKrajZagrevanja(sadMs, sad, t, odluka);
+  // Tokom zagrevanja hladno je očekivano: ni poruke ni lampice do roka. Rok se meri tačnim
+  // vremenom od „Počni“, pa ga restart ne vraća na nulu. Posle roka hladno je obična uzbuna.
+  bool hladnoJeOcekivano = ciklus_.faza == Faza::ZAGREVANJE &&
+                           !(vremeJePoznato(sad) && sad - ciklus_.pocetak >= ROK_ZAGREVANJA);
 
   // Lampica reaguje odmah, bez potvrde i histereze
-  odluka.uzbuna = greskaSenzora(t) || t < donja_ || t > gornja_;
+  odluka.uzbuna = greskaSenzora(t) || (t < donja_ && !hladnoJeOcekivano) || t > gornja_;
 
   Stanje s = trenutnoStanje(t);
+  if (hladnoJeOcekivano && s == HLADNO) s = U_REDU;
   if (s != kandidat_) {
     kandidat_ = s;
-    kandidatOd_ = sad;
+    kandidatOd_ = sadMs;
   }
 
-  if (kandidat_ != prijavljeno_ && sad - kandidatOd_ >= POTVRDA) {
+  if (kandidat_ != prijavljeno_ && sadMs - kandidatOd_ >= POTVRDA) {
     // Stanje se promenilo i potrajalo je dovoljno dugo
     if (kandidat_ == U_REDU) {
       odluka.poruke.push_back("🐣 Sve je opet u redu: " + broj(t) + " °C " + opseg() +
-                              "\nUzbuna je trajala " + trajanjeMinuta((sad - pocetakUzbune_) / 60000) + ".");
+                              "\nUzbuna je trajala " + trajanjeMinuta((sadMs - pocetakUzbune_) / 60000) + ".");
     } else {
       if (prijavljeno_ == U_REDU) pocetakUzbune_ = kandidatOd_;  // uzbuna tek počinje
-      odluka.poruke.push_back(opisUzbune(kandidat_, t));
-      poslednjeUpozorenje_ = sad;
+      odluka.poruke.push_back(opisUzbune(kandidat_, sad, t));
+      poslednjeUpozorenje_ = sadMs;
     }
     prijavljeno_ = kandidat_;
-  } else if (prijavljeno_ != U_REDU && sad - poslednjeUpozorenje_ >= PONAVLJANJE) {
+  } else if (prijavljeno_ != U_REDU && sadMs - poslednjeUpozorenje_ >= PONAVLJANJE) {
     // Uzbuna i dalje traje: podseti, ali ne češće od PONAVLJANJE
-    odluka.poruke.push_back("⏰ Uzbuna traje već " + trajanjeMinuta((sad - pocetakUzbune_) / 60000) + "\n" +
-                            opisUzbune(prijavljeno_, t));
-    poslednjeUpozorenje_ = sad;
+    odluka.poruke.push_back("⏰ Uzbuna traje već " + trajanjeMinuta((sadMs - pocetakUzbune_) / 60000) + "\n" +
+                            opisUzbune(prijavljeno_, sad, t));
+    poslednjeUpozorenje_ = sadMs;
   }
   return odluka;
 }
