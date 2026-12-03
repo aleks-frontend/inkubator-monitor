@@ -54,10 +54,10 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
   - Rešenje: pločica na svakih 5 min pinguje spoljni servis (npr. healthchecks.io, besplatan, ima Telegram integraciju). Ako pingovi prestanu, **servis** šalje poruku „inkubator se ne javlja 10 min“.
   - Pokriva nestanak struje, pad WiFi-ja i zamrznutu pločicu.
   - Za nalog treba email (pravim ga sam).
-- [ ] **4.2 85 °C tretirati kao grešku, isto kao −127**
+- [x] **4.2 85 °C tretirati kao grešku, isto kao −127**
   - DS18B20 javi 85,0 posle restarta ili slabog kontakta. Sad bi ušlo u minutni prosek i napravilo skok na grafiku (uzbunu ne bi izazvalo, jer se ne zadrži 30 s). U inkubatoru 85 nikad nije stvarna temperatura.
   - Izmena u `izmeriIIspisi()`: `if (t == DEVICE_DISCONNECTED_C || t == 85.0) {`
-- [ ] **4.3 Veća particija za program**
+- [x] **4.3 Veća particija za program**
   - Flash je pun 90,4 %. Još jedna biblioteka (SHT41, HTTPS za heartbeat) i program neće stati.
   - U `platformio.ini`: `board_build.partitions = min_spiffs.csv` → 1,9 MB za program, a ostaje mesta za fajl sistem ako kasnije čuvamo istoriju za svih 21 dan.
 

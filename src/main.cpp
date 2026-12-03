@@ -560,6 +560,15 @@ void izmeriIIspisi() {
     return;
   }
 
+  // 85,0 je početna vrednost u senzoru: pročitamo je kad merenje nije završeno
+  // (kratak prekid napajanja, labav spoj). To nije prava temperatura.
+  if (t == 85.0) {
+    poslednjaTemp = DEVICE_DISCONNECTED_C;  // ostatak programa to vidi kao "nema senzora"
+    uzbuna = true;
+    Serial.println("Greska: senzor je vratio 85 (nije stigao da izmeri). Proveri spojeve i napajanje senzora.");
+    return;
+  }
+
   uzbuna = (t < DONJA_GRANICA || t > GORNJA_GRANICA);
   zbirMinuta += t;                  // za prosek koji ide u istoriju
   brojMerenjaMinuta++;
