@@ -255,6 +255,7 @@ void Nadzor::pocni(Faza faza, int64_t pocetak) {
   Ciklus c;
   c.faza = faza;
   c.pocetak = pocetak;
+  c.poceo = pocetak;  // ostaje i kad dan 1 kasnije pomeri pocetak
   ciklus_ = c;
   kandidatZaKraj_ = false;  // ako počinje zagrevanje, ono ima svoju potvrdu
   zaboraviPrepoznavanje();

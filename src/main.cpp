@@ -46,7 +46,6 @@ unsigned long poslednjeMerenje = 0;           // kad smo poslednji put merili (m
 // Čuva se na flešu u paketima od 10 tačaka (lib/istorija), pa preživi restart i nestanak struje.
 // Pre NTP-a tačke čekaju u RAM-u i dobijaju vreme unazad kad ono stigne.
 const unsigned long KORAK_ISTORIJE = 60000;   // ms između dve tačke
-const int MINUTA_NA_GRAFIKU = 24 * 60;        // /istorija šalje poslednja 24 h
 LittleFsSkladiste fles;
 Istorija istorija(fles);
 float zbirMinuta = 0;                         // zbir ispravnih merenja u ovom minutu
@@ -133,12 +132,12 @@ const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
   #pocni:disabled { opacity: 0.55; }
 
   .kartica { background: #1c1c1e; border-radius: 20px; padding: 16px; margin-top: 28px; }
-  .red { display: flex; justify-content: space-between; align-items: center; }
+  .red { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   /* Segmented kontrola: neutralne boje, izabrani segment malo svetliji */
-  #periodi { display: flex; background: #2c2c2e; border-radius: 9px; padding: 2px; }
+  #periodi { display: flex; margin-left: auto; background: #2c2c2e; border-radius: 9px; padding: 2px; }
   #periodi button { position: relative; background: none; border: 0; color: #fff; cursor: pointer;
-                    font: 600 13px -apple-system, system-ui, sans-serif; height: 30px; min-width: 48px;
-                    padding: 0 12px; border-radius: 7px; }
+                    font: 600 13px -apple-system, system-ui, sans-serif; height: 30px; min-width: 44px;
+                    padding: 0 8px; border-radius: 7px; white-space: nowrap; }
   #periodi button::after { content: ''; position: absolute; inset: -7px 0; }  /* dodir od 44 px */
   #periodi button[aria-pressed="true"] { background: #636366; }
 
@@ -148,6 +147,7 @@ const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
   #grafik text { font-size: 11px; fill: #8e8e93; font-variant-numeric: tabular-nums; }
   #grafik text.oznaka { fill: #fff; font-weight: 600; }
   #grafik text.rupa { font-size: 10px; }
+  #grafik text.ciklus { fill: #ff9f0a; font-size: 10px; font-weight: 600; }
   #tip { position: absolute; top: -4px; left: 0; background: #3a3a3c; border-radius: 8px;
          padding: 5px 9px; font-size: 13px; font-weight: 600; white-space: nowrap;
          font-variant-numeric: tabular-nums; pointer-events: none; }
@@ -195,9 +195,9 @@ const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
     <div class="red">
       <h2>Istorija</h2>
       <div id="periodi" role="group" aria-label="Period">
-        <button data-sati="1" aria-pressed="false">1 h</button>
-        <button data-sati="6" aria-pressed="false">6 h</button>
-        <button data-sati="24" aria-pressed="true">24 h</button>
+        <button data-period="24h" aria-pressed="true">24 h</button>
+        <button data-period="7d" aria-pressed="false">7 dana</button>
+        <button data-period="ciklus" aria-pressed="false">Ceo ciklus</button>
       </div>
     </div>
     <div id="grafik">
@@ -217,7 +217,6 @@ const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
 const BOJA = { plava: '#4da3ff', zelena: '#4cd964', crvena: '#ff453a',
                siva: '#8e8e93', narandzasta: '#ff9f0a' };
 const ZASTAREO = 60000;          // ms bez novog očitavanja: podatak smatramo starim
-const CRTICE_X = { 1: 15, 6: 60, 24: 360 };   // minuta između oznaka vremena
 
 // Granice opsega stižu sa pločice (DONJA_GRANICA / GORNJA_GRANICA u main.cpp),
 // pa se menjaju samo na jednom mestu.
@@ -228,6 +227,9 @@ const zarez = v => v.toFixed(1).replace('.', ',');                 // 20.34 -> "
 const kratko = v => Number.isInteger(v) ? String(v) : zarez(v);    // 19 -> "19", 37.5 -> "37,5"
 const dvocifreno = n => String(n).padStart(2, '0');
 const hhmm = t => { const d = new Date(t); return dvocifreno(d.getHours()) + ':' + dvocifreno(d.getMinutes()); };
+const datum = t => { const d = new Date(t); return d.getDate() + '.' + (d.getMonth() + 1) + '.'; };
+let dugacak = false;   // period duži od dana: oznake dobijaju datum
+const kad = t => dugacak ? datum(t) + ' ' + hhmm(t) : hhmm(t);
 const zona = v => v < LO ? 'plava' : v > HI ? 'crvena' : 'zelena';
 
 // 45 s -> "45 s", 300 s -> "5 min", 5520 s -> "1 h 32 min"
@@ -344,17 +346,22 @@ function prikaziCiklus() {
 // ---------- Istorija ----------
 let ist = null;          // poslednji odgovor sa /istorija
 let ucitano = 0;         // kad smo ga dobili
-let sati = 24;           // izabrani period
+let period = '24h';      // 24h, 7d ili ciklus: pločica za taj period sabira tačke
+let zahtevIstorije = 0;  // da sporiji odgovor ne pregazi noviji period
 let geo = null;          // tačke i razmera poslednjeg crteža, za crosshair
 let kurzorX = null;      // gde je prst/miš na grafiku (px), ili null
 
 async function ucitajIstoriju() {
+  const moj = ++zahtevIstorije;
   try {
-    ist = await uzmi('/istorija');
+    const novo = await uzmi('/istorija?period=' + period);
+    if (moj !== zahtevIstorije) return;
+    ist = novo;
     ucitano = Date.now();
     LO = ist.donja; HI = ist.gornja;
     crtaj();
   } catch (e) {
+    if (moj !== zahtevIstorije) return;
     if (!ist) $('prazno').textContent = 'Istorija trenutno nije dostupna';
   }
 }
@@ -375,8 +382,8 @@ function statistika(sirove, korak) {
   $('sUOpsegu').textContent = Math.round(uOpsegu / sirove.length * 100) + ' %';
   const van = (sirove.length - uOpsegu) * korak;
   $('sVan').textContent = van ? trajanje(van) : '0 min';
-  $('sMinNaslov').textContent = 'Min · ' + hhmm(mn.t);
-  $('sMaxNaslov').textContent = 'Max · ' + hhmm(mx.t);
+  $('sMinNaslov').textContent = 'Min · ' + kad(mn.t);
+  $('sMaxNaslov').textContent = 'Max · ' + kad(mx.t);
   $('sMin').textContent = zarez(mn.v) + ' °C';
   $('sMax').textContent = zarez(mx.v) + ' °C';
   return { mn, mx };
@@ -387,25 +394,25 @@ function crtaj() {
   const W = okvir.clientWidth, H = okvir.clientHeight;
   if (!ist || !W || LO === null) return;
 
-  // 1) Tačke iz izabranog perioda. Tačke su na razmaku od tačno jednog koraka, pa je dovoljno
-  //    znati vreme poslednje. Ako pločica zna tačno vreme (NTP), šalje ga; ako ne zna,
-  //    računamo ga unazad od trenutka kad je istorija stigla, po satu telefona.
-  const korak = ist.korak * 1000, sad = Date.now(), od = sad - sati * 3600000, n = ist.t.length;
+  // 1) Tačke koje je pločica poslala za izabrani period. Na razmaku su od tačno jednog koraka
+  //    (1 min, 10 min ili 1 h), pa je dovoljno vreme poslednje. Ako pločica zna tačno vreme
+  //    (NTP), šalje ga; ako ne zna, računamo unazad od trenutka kad je istorija stigla.
+  const korak = ist.korak * 1000, sad = Date.now(), n = ist.t.length;
   const poslednja = ist.vreme ? ist.vreme * 1000 : ucitano - ist.starost * 1000;
   const sirove = [];
   for (let i = 0; i < n; i++) {
-    const t = poslednja - (n - 1 - i) * korak;
-    if (ist.t[i] !== null && t >= od) sirove.push({ t, v: ist.t[i] });
+    if (ist.t[i] !== null) sirove.push({ t: poslednja - (n - 1 - i) * korak, v: ist.t[i] });
   }
+  dugacak = sirove.length > 1 && poslednja - sirove[0].t > 26 * 3600000;
   const { mn, mx } = statistika(sirove, korak);
 
   $('prazno').textContent = 'Prva tačka stiže za minut 🐣';
   $('prazno').hidden = sirove.length > 0;
   if (!sirove.length) { svg.innerHTML = ''; geo = null; sakrijKurzor(); return; }
 
-  // 2) Za 24 h spajamo po 5 minuta: linija je prosek, a traka iza nje min i max,
-  //    da se kratki skokovi ne izgube.
-  const blok = sati === 24 ? 5 * 60000 : korak;
+  // 2) Za 24 h (tačka po minutu) spajamo po 5 minuta: linija je prosek, a traka iza nje min i max,
+  //    da se kratki skokovi ne izgube. Duže periode pločica već sabere.
+  const blok = ist.korak === 60 && sirove.length > 400 ? 5 * 60000 : korak;
   let tacke = sirove;
   if (blok > korak) {
     const grupe = new Map();
@@ -423,19 +430,31 @@ function crtaj() {
   const uzivo = svez() && !temp.greska;
   if (uzivo) tacke = [...tacke, { t: stigao, v: temp.t }];
 
-  // 4) Prekidi: ako između dve tačke prođe više od 2 očekivana razmaka, linija se prekida
+  // 4) Prazan korak (rupa ili greška senzora) prekida liniju, da se ne povuče lažna temperatura
   const segmenti = [[]], rupe = [];
   tacke.forEach((p, i) => {
-    if (i && p.t - tacke[i - 1].t > 2 * blok) { segmenti.push([]); rupe.push([tacke[i - 1].t, p.t]); }
+    if (i && p.t - tacke[i - 1].t > blok + korak / 2) { segmenti.push([]); rupe.push([tacke[i - 1].t, p.t]); }
     segmenti[segmenti.length - 1].push(p);
   });
 
-  // 5) Razmera: Y obuhvata podatke i ceo opseg, X počinje od prvog podatka
+  // 5) Razmera: Y obuhvata podatke i ceo opseg, X od prve tačke (ceo ciklus: od „Počni“)
   let dMin = Infinity, dMax = -Infinity;
   for (const p of tacke) { dMin = Math.min(dMin, p.min ?? p.v); dMax = Math.max(dMax, p.max ?? p.v); }
   const yLo = Math.floor(Math.min(dMin, LO) - 0.3), yHi = Math.ceil(Math.max(dMax, HI) + 0.3);
   const korakY = yHi - yLo > 6 ? 2 : 1;
-  const t1 = sad, t0 = Math.min(tacke[0].t, t1 - 5 * 60000);
+  const t1 = sad;
+  const prozorOd = ist.od ? ist.od * 1000 : tacke[0].t;
+  let t0 = tacke[0].t;
+  // Oznaka „Počni“ i siva zona na početku perioda, i kad pre prve temperature nema tačke
+  if (ist.pocetak) {
+    const ct = ist.pocetak * 1000;
+    if (ct >= prozorOd && ct <= t1) t0 = Math.min(t0, ct);
+  }
+  for (const p of ist.prekidi || []) {
+    const a = p.od * 1000, b = p.do * 1000;
+    if (b > prozorOd && a < t1) t0 = Math.min(t0, Math.max(a, prozorOd));
+  }
+  t0 = Math.min(t0, t1 - 5 * 60000);
   const L = 28, R = 10, T = 18, B = 24;                 // margine za oznake
   const x = t => L + (t - t0) / (t1 - t0) * (W - L - R);
   const y = v => T + (yHi - v) / (yHi - yLo) * (H - T - B);
@@ -469,7 +488,10 @@ function crtaj() {
     if (b <= t0 || a >= t1) continue;
     const xa = Math.max(x(a), L), xb = Math.max(Math.min(x(b), W - R), xa + 2);
     const min = Math.round((b - a) / 60000);
-    const tekst = (p.bezStruje ? '⚡ bez struje ' : '🔄 restart ') + hhmm(a) + '–' + hhmm(b) +
+    const istiDan = new Date(a).toDateString() === new Date(b).toDateString();
+    const odDo = !dugacak ? hhmm(a) + '–' + hhmm(b)
+      : datum(a) + ' ' + hhmm(a) + '–' + (istiDan ? '' : datum(b) + ' ') + hhmm(b);
+    const tekst = (p.bezStruje ? '⚡ bez struje ' : '🔄 restart ') + odDo +
                   ' · ' + trajanje(min * 60000);
     zone.push({ a, b, xa, xb, tekst });
     s += `<rect x="${f(xa)}" y="${T}" width="${f(xb - xa)}" height="${H - T - B}" fill="rgba(142,142,147,0.28)"/>`;
@@ -488,12 +510,29 @@ function crtaj() {
     if (xb - xa > 64) s += `<text class="rupa" x="${f((xa + xb) / 2)}" y="${T + 12}" text-anchor="middle">bez signala</text>`;
   }
 
-  // Vreme dole, poravnato na okrugla vremena po lokalnom satu
-  const kx = CRTICE_X[sati] * 60000, pomak = new Date().getTimezoneOffset() * 60000;
+  // Vreme dole: sati za jedan dan, datumi kad period traje duže. Poravnato na lokalni sat.
+  const raspon = t1 - t0;
+  // Na uskom ekranu ređe crtice, da se sati ne preklope
+  let kx = raspon > 36 * 3600000 ? 24 * 3600000 : raspon > 12 * 3600000 ? 6 * 3600000 : 60 * 60000;
+  while (kx < raspon && raspon / kx * 48 > W - L - R) kx *= 2;
+  const pomak = new Date().getTimezoneOffset() * 60000;
   for (let t = Math.ceil((t0 - pomak) / kx) * kx + pomak; t <= t1; t += kx) {
     const xx = x(t);
     const sidro = xx < L + 18 ? 'start' : xx > W - R - 18 ? 'end' : 'middle';
-    s += `<text x="${f(xx)}" y="${H - 6}" text-anchor="${sidro}">${hhmm(t)}</text>`;
+    const natpis = dugacak ? datum(t) : hhmm(t);
+    s += `<text x="${f(xx)}" y="${H - 6}" text-anchor="${sidro}">${natpis}</text>`;
+  }
+
+  // Početak ciklusa, u svakom periodu u kom se vidi
+  if (ist.pocetak) {
+    const ct = ist.pocetak * 1000;
+    if (ct >= t0 && ct <= t1) {
+      const xx = x(ct);
+      const levo = xx > W * 0.72;
+      s += `<line x1="${f(xx)}" x2="${f(xx)}" y1="${T}" y2="${H - B}" stroke="#ff9f0a" stroke-dasharray="2 3"/>` +
+           `<text class="ciklus" x="${f(xx + (levo ? -4 : 4))}" y="${H - B - 4}"` +
+           ` text-anchor="${levo ? 'end' : 'start'}">▶ ciklus</text>`;
+    }
   }
 
   // Traka min/max iza linije (samo kad su tačke spojene)
@@ -571,7 +610,7 @@ function pokaziKurzor() {
   $('kTacka').setAttribute('cx', cx); $('kTacka').setAttribute('cy', cy);
   $('kTacka').setAttribute('fill', BOJA[zona(p.v)]);
   $('kurzor').setAttribute('visibility', 'visible');
-  pokaziTip(hhmm(p.t) + ' · ' + zarez(p.v) + ' °C', cx, W);
+  pokaziTip(kad(p.t) + ' · ' + zarez(p.v) + ' °C', cx, W);
 }
 // Oblačić iznad grafika, centriran na x, a da ne izađe van ivica
 function pokaziTip(tekst, x, W) {
@@ -596,9 +635,10 @@ $('grafik').addEventListener('pointercancel', sakrijKurzor);   // počeo je skro
 
 // ---------- Izbor perioda ----------
 document.querySelectorAll('#periodi button').forEach(b => b.onclick = () => {
+  if (b.dataset.period === period) return;
   document.querySelectorAll('#periodi button').forEach(d => d.setAttribute('aria-pressed', d === b));
-  sati = Number(b.dataset.sati);
-  crtaj();
+  period = b.dataset.period;
+  ucitajIstoriju();
 });
 
 new ResizeObserver(() => crtaj()).observe($('grafik'));   // ponovo nacrtaj kad se promeni širina
@@ -615,6 +655,7 @@ $('pocni').onclick = async () => {
       temp.ciklus = s.ciklus;
       temp.pocni = s.pocni;
       stigao = Date.now();
+      ucitajIstoriju();  // oznaka početka ciklusa odmah, ne tek na sledeći minut
     }
   } catch (e) {}
   saljemPocni = false;
@@ -666,26 +707,48 @@ void sacuvajTacku() {
   brojMerenjaMinuta = 0;
 }
 
-// http://adresa/istorija -> tačke poslednja 24 h, od najstarije ka najnovijoj, minut razmaka:
-//   korak   s između dve tačke
+// http://adresa/istorija?period=24h|7d|ciklus
+//   Tačke od najstarije ka najnovijoj. Duži period pločica sama sabere (10 min ili 1 h),
+//   tako da odgovor ima najviše ~1440 tačaka.
+//   korak   s između dve tačke (60, 600 ili 3600)
 //   starost pre koliko s je upisana poslednja tačka
 //   vreme   kada je upisana poslednja tačka (Unix sekunde, UTC); nema ga dok NTP ne stigne,
 //           a posle restarta ga ima odmah za istoriju sačuvanu na flešu
+//   od      početak traženog prozora (Unix s), i kad su vodeće rupe odsečene sa liste tačaka
+//   pocetak Unix vreme „Počni“ (ili samostalnog početka), dok ciklus traje; grafik crta oznaku
 //   prekidi periodi kad pločica nije radila, od najstarijeg: {od, do (Unix s), bezStruje
 //           (true = nestanak struje, false = restart)}; sa fleša, pa su tu i posle restarta
-//   t       temperature, null gde senzor ili pločica nije radila
+//   t       temperature, null gde senzor ili pločica nije radila (rupa ne ulazi u prosek)
 void posaljiIstoriju() {
-  Prozor pr = istorija.poslednje(MINUTA_NA_GRAFIKU);
+  const Ciklus& c = nadzor.ciklus();
+  int64_t pocetakCiklusa = c.poceo ? c.poceo : c.pocetak;
+  String period = server.arg("period");
+  uint32_t odMinuta = 0;
+  uint32_t minuta = 24 * 60;
+  if (period == "7d") {
+    minuta = 7 * 24 * 60;
+  } else if (period == "ciklus") {
+    // Od „Počni“. Bez ciklusa, ili dok vreme nije poznato: poslednjih ~25 dana sa fleša.
+    minuta = Istorija::CUVA_MINUTA;
+    if (c.traje() && vremeJePoznato((time_t)pocetakCiklusa)) {
+      odMinuta = (uint32_t)(pocetakCiklusa / 60);
+      minuta = 0;
+    }
+  }
+  Prozor pr = istorija.zaGrafik(odMinuta, minuta);
   unsigned long starost = 0;
   if (!pr.imaVreme) starost = (millis() - pr.ms) / 1000;
   else if (vremeStiglo && time(nullptr) > pr.vreme) starost = time(nullptr) - pr.vreme;
   String json;
-  json.reserve(pr.t.size() * 7 + 100);        // unapred zauzmi memoriju (~10 KB)
-  json = "{\"korak\":" + String(KORAK_ISTORIJE / 1000) +
+  json.reserve(pr.t.size() * 8 + 800);
+  json = "{\"korak\":" + String(pr.korakMinuta * 60) +
          ",\"starost\":" + String(starost) +
          ",\"donja\":" + String(DONJA_GRANICA, 1) +
          ",\"gornja\":" + String(GORNJA_GRANICA, 1);
   if (pr.imaVreme) json += ",\"vreme\":" + String((unsigned long)pr.vreme);
+  if (pr.od) json += ",\"od\":" + String((unsigned long)pr.od);
+  if (c.traje() && vremeJePoznato((time_t)pocetakCiklusa))
+    json += ",\"pocetak\":" + String((unsigned long)pocetakCiklusa);
   json += ",\"prekidi\":[";
   for (size_t i = 0; i < prekidi.size(); i++) {
     if (i > 0) json += ',';
@@ -743,6 +806,7 @@ void izmeriIIspisi() {
 void sacuvajCiklus() {
   const Ciklus& c = nadzor.ciklus();
   nvs.putLong64("pocetak", c.pocetak);
+  nvs.putLong64("poceo", c.poceo);  // trenutak „Počni“: grafik crta ceo ciklus odavde
   nvs.putUChar("faza", (uint8_t)c.faza);
   nvs.remove("aktivan");  // stari zapis (pre zagrevanja): faza ga zamenjuje
   // Oznake „već poslato“: da se predlozi i podsetnici ne ponove posle restarta
@@ -755,6 +819,7 @@ void ucitajCiklus() {
   nvs.begin("ciklus", false);
   Ciklus c;
   c.pocetak = nvs.getLong64("pocetak", 0);
+  c.poceo = nvs.getLong64("poceo", 0);  // 0 na pločici koja još nije čuvala ovaj trenutak
   // Ciklus sačuvan pre nego što je postojalo zagrevanje ima samo „aktivan“
   uint8_t staraFaza = (uint8_t)(nvs.getBool("aktivan", false) ? Faza::AKTIVAN : Faza::NEMA_CIKLUSA);
   uint8_t faza = nvs.getUChar("faza", staraFaza);

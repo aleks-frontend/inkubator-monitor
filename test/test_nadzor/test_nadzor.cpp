@@ -449,6 +449,26 @@ void test_posle_pocni_hladan_inkubator_ne_izaziva_uzbunu() {
   TEST_ASSERT_FALSE(n.merenje(3 * 60 * MIN + 2 * S, u(3 * 60 * MIN + 2 * S), 15.0).uzbuna);
 }
 
+// Grafik „ceo ciklus“ počinje od „Počni“. Dan 1 kasnije pomeri `pocetak`, ali ne i ovaj trenutak.
+void test_vreme_pocni_ostaje_i_kad_dan_1_krene_kasnije() {
+  Nadzor n = uZagrevanju();
+  TEST_ASSERT_EQUAL_INT64(T0, n.ciklus().poceo);
+
+  meri(n, 0, 30 * S, 19.5);
+  TEST_ASSERT_TRUE(n.ciklus().faza == Faza::AKTIVAN);
+  TEST_ASSERT_EQUAL_INT64(u(30 * S), n.ciklus().pocetak);
+  TEST_ASSERT_EQUAL_INT64(T0, n.ciklus().poceo);
+
+  // Restart usred ciklusa i dalje zna kad je korisnik pritisnuo „Počni“
+  Nadzor posle(19.0, 21.0);
+  posle.obnovi(n.ciklus());
+  TEST_ASSERT_EQUAL_INT64(T0, posle.ciklus().poceo);
+
+  posle.akcija(Akcija::ZAVRSI, u(40 * S));
+  TEST_ASSERT_EQUAL_INT64(0, posle.ciklus().poceo);
+  TEST_ASSERT_TRUE(posle.ciklus().faza == Faza::NEMA_CIKLUSA);
+}
+
 void test_ulazak_u_opseg_posle_30_s_pokrece_aktivan_ciklus() {
   Nadzor n = uZagrevanju();
   const uint32_t H2 = 2 * 60 * MIN;
@@ -816,6 +836,7 @@ void test_posle_sat_u_opsegu_bez_odgovora_ciklus_pocinje_sam() {
   // Temperatura je već u opsegu: odmah aktivan ciklus, a dan 1 počinje kad je ušla u opseg
   TEST_ASSERT_TRUE(n.ciklus().faza == Faza::AKTIVAN);
   TEST_ASSERT_EQUAL_INT64(u(U), n.ciklus().pocetak);
+  TEST_ASSERT_EQUAL_INT64(u(U), n.ciklus().poceo);  // nema „Počni“: ciklus počinje kad je ušao u opseg
   TEST_ASSERT_FALSE(n.ciklus().predlozeno);
   std::vector<std::string> poruke = meri(n, U + SAT_MS + 2 * S, U + SAT_MS + 32 * S, 15.0);
   TEST_ASSERT_EQUAL(1, poruke.size());
@@ -1078,6 +1099,7 @@ int main() {
   RUN_TEST(test_temp_pokazuje_dan_ciklusa);
   RUN_TEST(test_prikaz_kaze_nema_ciklusa_zagrevanje_ili_dan);
   RUN_TEST(test_posle_pocni_hladan_inkubator_ne_izaziva_uzbunu);
+  RUN_TEST(test_vreme_pocni_ostaje_i_kad_dan_1_krene_kasnije);
   RUN_TEST(test_ulazak_u_opseg_posle_30_s_pokrece_aktivan_ciklus);
   RUN_TEST(test_kratak_ulazak_u_opseg_ne_zavrsava_zagrevanje);
   RUN_TEST(test_zagrevanje_duze_od_6_h_daje_uzbunu);

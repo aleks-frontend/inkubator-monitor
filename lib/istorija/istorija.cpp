@@ -3,6 +3,19 @@
 #include <cmath>
 #include "vreme.h"
 
+// −127 i 85 nisu temperature: senzor ih javi kad ne radi ili nije stigao da izmeri.
+// U stotinkama, isto kao što ih `uStotinke` upiše ako ipak stignu u istoriju.
+static bool pravoMerenje(int16_t v) {
+  return v != RUPA && v != -12700 && v != 8500;
+}
+
+// Najsitniji korak (1, 10 ili 60 min) pri kom prozor ima najviše ~1440 tačaka.
+static uint32_t korakZa(uint32_t minuta) {
+  if (minuta <= Istorija::NAJVISE_NA_GRAFIKU) return 1;
+  if (minuta <= Istorija::NAJVISE_NA_GRAFIKU * 10) return 10;
+  return 60;
+}
+
 static const uint32_t DAN_MINUTA = 24 * 60;
 static const size_t NAJVISE_BEZ_VREMENA = DAN_MINUTA;  // bez NTP-a pamtimo najviše 24 h
 static const uint32_t N = Istorija::TACAKA_U_SEGMENTU;  // tačaka (minuta) u segmentu
@@ -111,6 +124,93 @@ void Istorija::obrisiBuducnost(uint32_t minut) {
     if (s * N + skladiste_.velicina(s) > minut) skladiste_.obrisi(s);
   }
   ucitaj();
+}
+
+// Saberi istoriju u korake. Rupa i greška senzora ne ulaze u zbir: korak bez ijednog
+// pravog merenja ostaje prazan, umesto da postane nula ili temperatura komšije.
+Prozor Istorija::zaGrafik(uint32_t odMinuta, uint32_t minuta) {
+  Prozor p;
+  if (!bezVremena_.empty()) {
+    size_t n = bezVremena_.size();
+    if (minuta != 0 && minuta < n) n = minuta;
+    for (size_t i = bezVremena_.size() - n; i < bezVremena_.size(); i++) {
+      int16_t v = bezVremena_[i].v;
+      p.t.push_back(pravoMerenje(v) ? izStotinki(v) : NAN);
+    }
+    p.korakMinuta = 1;
+    p.ms = bezVremena_.back().ms;
+    return p;
+  }
+  if (!imaPodataka() || (odMinuta == 0 && minuta == 0)) return p;
+
+  uint32_t kraj = poslednjiMinut();
+  uint32_t pocetak;
+  if (odMinuta != 0) {
+    if (odMinuta > kraj) return p;
+    pocetak = odMinuta;
+  } else {
+    pocetak = kraj + 1 >= minuta ? kraj + 1 - minuta : 0;
+  }
+  // Početak prozora ostaje i kad se vodeće rupe ne crtaju, da siva zona nestanka
+  // struje na početku perioda ima gde da stane.
+  p.od = (time_t)pocetak * 60;
+
+  // Svaki sačuvan minut u opsegu. Minut koga nema u segmentu (ni u paketu) se ne zove:
+  // to je rupa, i u sabiranju ostaje prazna kanta.
+  auto obidji = [&](uint32_t od, uint32_t doMin, auto&& fn) {
+    for (uint32_t seg : skladiste_.segmenti()) {
+      uint32_t segOd = seg * N;
+      uint32_t segDo = segOd + N - 1;
+      if (segDo < od || segOd > doMin) continue;
+      uint32_t citajOd = segOd > od ? segOd : od;
+      uint32_t citajDo = segDo < doMin ? segDo : doMin;
+      size_t n = citajDo - citajOd + 1;
+      size_t procitano = 0;
+      while (procitano < n) {
+        int16_t buf[128];
+        size_t k = n - procitano < 128 ? n - procitano : 128;
+        size_t got = skladiste_.procitaj(seg, (citajOd - segOd) + procitano, buf, k);
+        if (got == 0) break;
+        for (size_t i = 0; i < got; i++) fn(citajOd + (uint32_t)procitano + (uint32_t)i, buf[i]);
+        procitano += got;
+        if (got < k) break;
+      }
+    }
+    for (size_t i = 0; i < paket_.size(); i++) {
+      uint32_t m = pocetakPaketa_ + (uint32_t)i;
+      if (m >= od && m <= doMin) fn(m, paket_[i]);
+    }
+  };
+
+  // Rupe pre prvog pravog merenja ne crtamo, pa ni ne troše korak (kratka istorija
+  // u dugom periodu ostaje minut po minut).
+  uint32_t prvi = kraj + 1;
+  obidji(pocetak, kraj, [&](uint32_t m, int16_t v) {
+    if (pravoMerenje(v) && m < prvi) prvi = m;
+  });
+  if (prvi > kraj) return p;
+  pocetak = prvi;
+
+  uint32_t duzina = kraj - pocetak + 1;
+  uint32_t korak = korakZa(duzina);
+  uint32_t nKanti = (duzina + korak - 1) / korak;
+  struct Kanta {
+    int32_t zbir = 0;
+    int n = 0;
+  };
+  std::vector<Kanta> kante(nKanti);
+  obidji(pocetak, kraj, [&](uint32_t m, int16_t v) {
+    if (m < pocetak || m > kraj || !pravoMerenje(v)) return;
+    uint32_t indeks = nKanti - 1 - (kraj - m) / korak;
+    kante[indeks].zbir += v;
+    kante[indeks].n++;
+  });
+
+  p.korakMinuta = korak;
+  for (const Kanta& k : kante) p.t.push_back(k.n ? k.zbir / (100.0f * k.n) : NAN);
+  p.imaVreme = true;
+  p.vreme = (time_t)kraj * 60;
+  return p;
 }
 
 Prozor Istorija::poslednje(uint32_t minuta) {

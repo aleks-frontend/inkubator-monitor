@@ -41,6 +41,9 @@ struct Ciklus {
   Faza faza = Faza::NEMA_CIKLUSA;  // Nema ciklusa: uzbune su isključene
   // Unix vreme (s): u zagrevanju kad je počelo (za rok), u aktivnom ciklusu početak dana 1
   int64_t pocetak = 0;
+  // Unix vreme „Počni“ ili samostalnog početka. Ne menja se kad zagrevanje pređe u
+  // aktivan ciklus: tada `pocetak` postaje dan 1, a grafik crta ceo ciklus odavde.
+  int64_t poceo = 0;
   // Oznake „već poslato“: čuvaju se, pa se predlozi i podsetnici ne ponavljaju posle restarta
   bool predlozeno = false;    // nema ciklusa: poslat je predlog „Da počnem ciklus?“
   bool pitanoHladno = false;  // aktivan ciklus: poslato je pitanje „hladan već 3 h, da li je završen?“

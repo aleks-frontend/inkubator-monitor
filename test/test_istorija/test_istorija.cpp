@@ -210,6 +210,145 @@ void test_dve_tacke_u_istom_minutu_idu_jedna_za_drugom() {
   TEST_ASSERT_EQUAL_INT64(PODNE + 120, pr.vreme);
 }
 
+// Do 24 h grafik ostaje minut po minut: 1440 tačaka je granica ispod koje se ništa ne sabira.
+void test_do_24_h_ostaje_jedna_tacka_po_minutu() {
+  LaznoSkladiste fles;
+  Istorija ist(fles);
+  ist.ucitaj();
+  Plocica p{ist, 0, PODNE};
+  p.minuta(100, 20.5);
+
+  Prozor pr = ist.zaGrafik(0, 24 * 60);
+  TEST_ASSERT_EQUAL(1, pr.korakMinuta);
+  TEST_ASSERT_EQUAL(100, pr.t.size());
+  TEST_ASSERT_EQUAL_FLOAT(20.5, pr.t[0]);
+  TEST_ASSERT_EQUAL_FLOAT(20.5, pr.t[99]);
+  TEST_ASSERT_EQUAL_INT64(PODNE + 100 * 60, pr.vreme);
+  // Prozor i dalje počinje pre 24 h, iako je sačuvano samo 100 minuta
+  TEST_ASSERT_EQUAL_INT64(PODNE + 100 * 60 - 1439 * 60, pr.od);
+}
+
+// Preko 24 h tačke se sabiraju po 10 min. Poslednji korak je još u RAM-u (nije pun paket),
+// a prosek je samo od pravih merenja.
+void test_preko_24_h_sabira_po_10_minuta() {
+  LaznoSkladiste fles;
+  Istorija ist(fles);
+  ist.ucitaj();
+  Plocica p{ist, 0, PODNE};
+  p.minuta(1440, 19.0);
+  p.minuta(9, 22.0);
+
+  Prozor pr = ist.zaGrafik(0, 7 * 24 * 60);
+  TEST_ASSERT_EQUAL(10, pr.korakMinuta);
+  TEST_ASSERT_EQUAL(145, pr.t.size());
+  TEST_ASSERT_LESS_OR_EQUAL(1440, pr.t.size());
+  TEST_ASSERT_EQUAL_FLOAT(19.0, pr.t[0]);
+  TEST_ASSERT_EQUAL_FLOAT(19.0, pr.t[143]);
+  // Poslednji korak: jedan minut od 19,0 (već na flešu) i devet od 22,0 (još u RAM-u)
+  TEST_ASSERT_EQUAL_FLOAT(21.7, pr.t[144]);
+  TEST_ASSERT_EQUAL_INT64(PODNE + 1449 * 60, pr.vreme);
+}
+
+// Rupa, −127 i 85 ne smeju da uđu u prosek: 5 pravih merenja od 20,0 ostaju 20,0,
+// a korak u kome nema nijednog merenja ostaje rupa.
+void test_rupa_i_greska_senzora_ne_ulaze_u_prosek() {
+  LaznoSkladiste fles;
+  Istorija ist(fles);
+  ist.ucitaj();
+  Plocica p{ist, 0, PODNE};
+  p.minuta(1430, 19.0);
+  p.minuta(10, NAN);          // ceo korak bez merenja
+  p.minuta(3, NAN);
+  p.minut(-127.0);
+  p.minut(85.0);
+  p.minuta(5, 20.0);          // jedini pravi brojevi u poslednjem koraku
+
+  Prozor pr = ist.zaGrafik(0, 1450);
+  TEST_ASSERT_EQUAL(10, pr.korakMinuta);
+  TEST_ASSERT_EQUAL(145, pr.t.size());
+  TEST_ASSERT_EQUAL_FLOAT(19.0, pr.t[142]);
+  TEST_ASSERT_TRUE(std::isnan(pr.t[143]));
+  TEST_ASSERT_EQUAL_FLOAT(20.0, pr.t[144]);
+}
+
+// 10 dana tačno staje u 1440 tačaka po 10 min. Jedan minut više prelazi na sat,
+// i dalje ispod granice, kroz više segmenata fleša.
+void test_duzi_period_ne_salje_vise_od_1440_tacaka() {
+  LaznoSkladiste fles;
+  Istorija ist(fles);
+  ist.ucitaj();
+  Plocica p{ist, 0, PODNE};
+  p.minuta(14400, 20.0);
+
+  Prozor pr = ist.zaGrafik(0, 14400);
+  TEST_ASSERT_EQUAL(10, pr.korakMinuta);
+  TEST_ASSERT_EQUAL(1440, pr.t.size());
+  TEST_ASSERT_EQUAL_FLOAT(20.0, pr.t[0]);
+  TEST_ASSERT_EQUAL_FLOAT(20.0, pr.t[1439]);
+
+  p.minut(20.0);  // 14401. minut
+  Prozor sat = ist.zaGrafik(0, 25 * 24 * 60);
+  TEST_ASSERT_EQUAL(60, sat.korakMinuta);
+  TEST_ASSERT_EQUAL(241, sat.t.size());
+  TEST_ASSERT_LESS_OR_EQUAL(1440, sat.t.size());
+  TEST_ASSERT_EQUAL_FLOAT(20.0, sat.t[0]);
+  TEST_ASSERT_EQUAL_FLOAT(20.0, sat.t.back());
+}
+
+// Kratka istorija u periodu od 7 dana ostaje minut po minut: nema šta da se sabira.
+void test_kratka_istorija_u_dugom_periodu_ostaje_minut_po_minutu() {
+  LaznoSkladiste fles;
+  Istorija ist(fles);
+  ist.ucitaj();
+  Plocica p{ist, 0, PODNE};
+  p.minuta(120, 20.25);
+
+  Prozor pr = ist.zaGrafik(0, 7 * 24 * 60);
+  TEST_ASSERT_EQUAL(1, pr.korakMinuta);
+  TEST_ASSERT_EQUAL(120, pr.t.size());
+  TEST_ASSERT_EQUAL_FLOAT(20.25, pr.t[0]);
+  TEST_ASSERT_EQUAL_FLOAT(20.25, pr.t[119]);
+}
+
+// Ceo ciklus počinje od zadatog minuta: starije tačke ne ulaze, rupa u sredini ostaje rupa.
+void test_grafik_od_pocetka_ciklusa_ne_vraca_starije_i_cuva_rupu() {
+  LaznoSkladiste fles;
+  Istorija ist(fles);
+  ist.ucitaj();
+  Plocica p{ist, 0, PODNE};
+  p.minuta(30, 20.0);
+  p.vreme += 10 * 60;  // 10 min bez struje
+  p.ms += 10 * MIN_MS;
+  p.minuta(20, 21.0);
+
+  const uint32_t prvi = (uint32_t)(PODNE / 60) + 1;
+  Prozor sve = ist.zaGrafik(0, 24 * 60);
+  TEST_ASSERT_EQUAL(60, sve.t.size());          // 30 + rupa 10 + 20
+  TEST_ASSERT_EQUAL_FLOAT(20.0, sve.t[0]);
+  TEST_ASSERT_EQUAL_FLOAT(20.0, sve.t[29]);
+  TEST_ASSERT_TRUE(std::isnan(sve.t[30]));
+  TEST_ASSERT_TRUE(std::isnan(sve.t[39]));
+  TEST_ASSERT_EQUAL_FLOAT(21.0, sve.t[40]);
+
+  // Od početka rupe: tačke pre ciklusa otpadaju, a vodeća rupa se ne crta
+  Prozor odRupe = ist.zaGrafik(prvi + 30, 0);
+  TEST_ASSERT_EQUAL(1, odRupe.korakMinuta);
+  TEST_ASSERT_EQUAL(20, odRupe.t.size());
+  TEST_ASSERT_EQUAL_FLOAT(21.0, odRupe.t[0]);
+  TEST_ASSERT_EQUAL_FLOAT(21.0, odRupe.t[19]);
+  TEST_ASSERT_EQUAL_INT64(PODNE + 60 * 60, odRupe.vreme);
+  TEST_ASSERT_EQUAL_INT64((time_t)(prvi + 30) * 60, odRupe.od);
+
+  // Od minuta usred prvih tačaka: rupa u sredini prozora ostaje
+  Prozor odSredine = ist.zaGrafik(prvi + 19, 0);  // 20. tačka (vrednost 20,0)
+  TEST_ASSERT_EQUAL(41, odSredine.t.size());      // 11 od 20,0 + rupa 10 + 20 od 21,0
+  TEST_ASSERT_EQUAL_FLOAT(20.0, odSredine.t[0]);
+  TEST_ASSERT_EQUAL_FLOAT(20.0, odSredine.t[10]);
+  TEST_ASSERT_TRUE(std::isnan(odSredine.t[11]));
+  TEST_ASSERT_TRUE(std::isnan(odSredine.t[20]));
+  TEST_ASSERT_EQUAL_FLOAT(21.0, odSredine.t[21]);
+}
+
 void test_neuspeo_upis_ne_zaustavlja_istoriju() {
   LaznoSkladiste fles;
   Istorija ist(fles);
@@ -237,6 +376,12 @@ int main() {
   RUN_TEST(test_prazan_fles_pocinje_praznu_istoriju);
   RUN_TEST(test_neispravni_podaci_iz_buducnosti_ne_blokiraju_novu_istoriju);
   RUN_TEST(test_dve_tacke_u_istom_minutu_idu_jedna_za_drugom);
+  RUN_TEST(test_do_24_h_ostaje_jedna_tacka_po_minutu);
+  RUN_TEST(test_preko_24_h_sabira_po_10_minuta);
+  RUN_TEST(test_rupa_i_greska_senzora_ne_ulaze_u_prosek);
+  RUN_TEST(test_duzi_period_ne_salje_vise_od_1440_tacaka);
+  RUN_TEST(test_kratka_istorija_u_dugom_periodu_ostaje_minut_po_minutu);
+  RUN_TEST(test_grafik_od_pocetka_ciklusa_ne_vraca_starije_i_cuva_rupu);
   RUN_TEST(test_neuspeo_upis_ne_zaustavlja_istoriju);
   return UNITY_END();
 }

@@ -32,12 +32,16 @@ class Skladiste {
   virtual void obrisi(uint32_t segment) = 0;
 };
 
-// Tačke za grafik, od najstarije ka najnovijoj, na razmaku od tačno jednog minuta
+// Tačke za grafik, od najstarije ka najnovijoj.
+// `korakMinuta` je razmak između susednih mesta: 1 dok prozor staje u ~1440 tačaka,
+// inače 10 ili 60, da duži period ne pošalje desetine hiljada tačaka.
 struct Prozor {
-  std::vector<float> t;   // NAN gde nema podatka
-  bool imaVreme = false;  // da li se zna pravo vreme tačaka
-  time_t vreme = 0;       // vreme poslednje tačke (kad imaVreme)
-  uint32_t ms = 0;        // millis() poslednje tačke (kad !imaVreme)
+  std::vector<float> t;      // NAN gde nema podatka
+  uint32_t korakMinuta = 1;  // razmak između mesta u `t`
+  bool imaVreme = false;     // da li se zna pravo vreme tačaka
+  time_t vreme = 0;          // vreme poslednje tačke (kad imaVreme)
+  time_t od = 0;             // početak traženog prozora, i kad su vodeće rupe odsečene
+  uint32_t ms = 0;           // millis() poslednje tačke (kad !imaVreme)
 };
 
 class Istorija {
@@ -59,6 +63,14 @@ class Istorija {
   // Poslednjih `minuta` minuta istorije (sačuvane i one koje još čekaju upis).
   // Dok vreme nije poznato, samo tačke od paljenja.
   Prozor poslednje(uint32_t minuta);
+
+  // Tačke za grafik. `odMinuta` 0 znači poslednjih `minuta` minuta; inače od tog
+  // minuta (Unix vreme / 60, trenutak „Počni“) do kraja, uključujući rupu na početku.
+  // Duži prozor sabira se u korake od 10 min ili 1 h, najviše NAJVISE_NA_GRAFIKU tačaka.
+  // Rupa i greška senzora (−127, 85) ne ulaze u prosek i ne postaju temperatura.
+  Prozor zaGrafik(uint32_t odMinuta, uint32_t minuta);
+
+  static const uint32_t NAJVISE_NA_GRAFIKU = 1440;
 
  private:
   struct BezVremena { uint32_t ms; int16_t v; };
