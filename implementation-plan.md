@@ -10,6 +10,18 @@
 - [x] Web stranica sa porukama o pilićima, osvežava se na 2 s
 - [x] Plava lampica trepće sporo kad je sve u redu, a brzo kad je uzbuna
 
+## 🧪 Automatski testovi
+
+Pravila uzbuna (30 s potvrde, podsetnik na 15 min, histereza 0,2 °C, −127 i 85 kao greška senzora) su u modulu logike nadzora, `lib/nadzor/`. Modul ne zna za hardver, pa se testira na računaru, bez pločice:
+
+```
+pio test -e native
+```
+
+- Testovi su u `test/test_nadzor/test_nadzor.cpp`: niz merenja sa izmišljenim vremenom ulazi, a proverava se koje poruke izlaze i da li je uzbuna aktivna.
+- `pio run` i dalje gradi samo za pločicu (`default_envs = esp32dev`).
+- Pre uploada na pločicu pokrenuti testove. Telegram, WiFi i web se i dalje proveravaju ručno na pločici.
+
 ## Faza 1 — Pouzdana veza (osnova za sve ostalo)
 
 Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radimo prvo.

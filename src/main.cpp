@@ -4,6 +4,7 @@
 #include <ESPmDNS.h>
 #include "tajne.h"
 #include "telegram.h"
+#include "nadzor.h"
 #include <OneWire.h>
 #include <DallasTemperature.h>
 
@@ -17,7 +18,7 @@ const float GORNJA_GRANICA = 21.0;  // iznad ovoga je crveno (toplo)
 const int LAMPICA = 2;              // plava lampica na pločici
 const int SPORO_TREPTANJE = 1000;   // ms: temperatura u redu, "živ sam"
 const int BRZO_TREPTANJE = 150;     // ms: temperatura van opsega, uzbuna!
-bool uzbuna = false;                // da li je poslednje merenje van opsega
+bool uzbuna = false;                // da li je poslednje merenje van opsega (odlučuje nadzor)
 bool lampicaUpaljena = false;
 unsigned long poslednjaPromenaLampice = 0;
 
@@ -44,17 +45,8 @@ float zbirMinuta = 0;                         // zbir ispravnih merenja u ovom m
 int brojMerenjaMinuta = 0;
 unsigned long poslednjaTacka = 0;             // kad je upisana poslednja tačka (ms)
 
-// Telegram uzbune. Novo stanje mora da potraje POTVRDA ms pre nego što pošaljemo poruku,
-// da jedno pogrešno merenje ili kratko otvaranje inkubatora ne bi slali poruke.
-enum Stanje { U_REDU, HLADNO, TOPLO, BEZ_SENZORA };
-const unsigned long POTVRDA = 30000;                  // ms (30 s)
-const unsigned long PONAVLJANJE = 15UL * 60 * 1000;   // ms: podsetnik na 15 min dok uzbuna traje
-const float HISTEREZA = 0.2;                          // °C: za povratak u red treba ući malo dublje u opseg
-Stanje prijavljeno = U_REDU;        // stanje o kome smo poslednji put poslali poruku
-Stanje kandidat = U_REDU;           // stanje koje trenutno merimo, ali još nije potvrđeno
-unsigned long kandidatOd = 0;
-unsigned long pocetakUzbune = 0;
-unsigned long poslednjeUpozorenje = 0;
+// Pravila uzbuna (potvrda, podsetnik, histereza, greška senzora) su u lib/nadzor
+Nadzor nadzor(DONJA_GRANICA, GORNJA_GRANICA);
 
 // Stranica koju telefon dobije. Sama sebi traži temperaturu na svake 2 s, a istoriju na svaki minut.
 // Grafik crta sama (SVG), bez spoljnih biblioteka, pa radi i kad mreža nema internet.
@@ -555,7 +547,6 @@ void izmeriIIspisi() {
   poslednjaTemp = t;
 
   if (t == DEVICE_DISCONNECTED_C) { // biblioteka vraća -127 kad ne razume senzor
-    uzbuna = true;                  // i neispravan senzor je razlog za uzbunu
     Serial.println("Greska: senzor se ne javlja (-127). Proveri zice i otpornik.");
     return;
   }
@@ -564,12 +555,10 @@ void izmeriIIspisi() {
   // (kratak prekid napajanja, labav spoj). To nije prava temperatura.
   if (t == 85.0) {
     poslednjaTemp = DEVICE_DISCONNECTED_C;  // ostatak programa to vidi kao "nema senzora"
-    uzbuna = true;
     Serial.println("Greska: senzor je vratio 85 (nije stigao da izmeri). Proveri spojeve i napajanje senzora.");
     return;
   }
 
-  uzbuna = (t < DONJA_GRANICA || t > GORNJA_GRANICA);
   zbirMinuta += t;                  // za prosek koji ide u istoriju
   brojMerenjaMinuta++;
 
@@ -587,30 +576,8 @@ void izmeriIIspisi() {
   Serial.println("\033[0m");        // vrati normalnu boju
 }
 
-// 20.34 -> "20,3", a 19.0 -> "19"
-String broj(float v) {
-  String s = (v == (int)v) ? String((int)v) : String(v, 1);
-  s.replace('.', ',');
-  return s;
-}
-
-String opseg() {
-  return "(cilj " + broj(DONJA_GRANICA) + "–" + broj(GORNJA_GRANICA) + " °C)";
-}
-
-// 47 min, 2 h 5 min
-String trajanjeTekst(unsigned long ms) {
-  unsigned long min = ms / 60000;
-  if (min < 60) return String(min) + " min";
-  return String(min / 60) + " h " + String(min % 60) + " min";
-}
-
-String opisUzbune(Stanje s, float t) {
-  String temp = (t == DEVICE_DISCONNECTED_C) ? "" : ": " + broj(t) + " °C " + opseg();
-  if (s == TOPLO) return "🔥 Prevruće je" + temp + "\nPilići se kuvaju, proveri grejač!";
-  if (s == HLADNO) return "🥶 Prehladno je" + temp + "\nPilićima je zima, proveri grejač!";
-  return "🙈 Senzor se ne javlja! Proveri žice termometra.";
-}
+String broj(float v) { return Nadzor::broj(v).c_str(); }  // 20.34 -> "20,3"
+String opseg() { return nadzor.opseg().c_str(); }          // "(cilj 19–21 °C)"
 
 // Odgovor na /temp u Telegramu (poziva ga telegram.cpp)
 String odgovorNaTemp() {
@@ -622,43 +589,11 @@ String odgovorNaTemp() {
          "\nGrafik: http://" + IME_UREDJAJA + ".local";
 }
 
-Stanje trenutnoStanje(float t) {
-  if (t == DEVICE_DISCONNECTED_C) return BEZ_SENZORA;
-  float donja = DONJA_GRANICA, gornja = GORNJA_GRANICA;
-  // Histereza: ako je uzbuna već poslata, 20,95 ↔ 21,05 ne sme da šalje poruke naizmenično
-  if (prijavljeno == HLADNO) donja += HISTEREZA;
-  if (prijavljeno == TOPLO) gornja -= HISTEREZA;
-  if (t < donja) return HLADNO;
-  if (t > gornja) return TOPLO;
-  return U_REDU;
-}
-
-// Zove se posle svakog merenja: odlučuje da li i šta šaljemo na Telegram
+// Zove se posle svakog merenja: nadzor odlučuje o lampici i šta šaljemo na Telegram
 void proveriUzbunu(float t) {
-  unsigned long sad = millis();
-  Stanje s = trenutnoStanje(t);
-  if (s != kandidat) {
-    kandidat = s;
-    kandidatOd = sad;
-  }
-
-  if (kandidat != prijavljeno && sad - kandidatOd >= POTVRDA) {
-    // Stanje se promenilo i potrajalo je dovoljno dugo
-    if (kandidat == U_REDU) {
-      posaljiTelegram("🐣 Sve je opet u redu: " + broj(t) + " °C " + opseg() +
-                      "\nUzbuna je trajala " + trajanjeTekst(sad - pocetakUzbune) + ".");
-    } else {
-      if (prijavljeno == U_REDU) pocetakUzbune = kandidatOd;  // uzbuna tek počinje
-      posaljiTelegram(opisUzbune(kandidat, t));
-      poslednjeUpozorenje = sad;
-    }
-    prijavljeno = kandidat;
-  } else if (prijavljeno != U_REDU && sad - poslednjeUpozorenje >= PONAVLJANJE) {
-    // Uzbuna i dalje traje: podseti, ali ne češće od PONAVLJANJE
-    posaljiTelegram("⏰ Uzbuna traje već " + trajanjeTekst(sad - pocetakUzbune) + "\n" +
-                    opisUzbune(prijavljeno, t));
-    poslednjeUpozorenje = sad;
-  }
+  Odluka odluka = nadzor.merenje(millis(), t);
+  uzbuna = odluka.uzbuna;
+  for (const std::string& poruka : odluka.poruke) posaljiTelegram(poruka.c_str());
 }
 
 // Pali/gasi lampicu bez delay(): sporo kad je sve u redu, brzo kad je uzbuna
