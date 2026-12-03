@@ -1,4 +1,4 @@
-// Telegram bot: šalje uzbune i odgovara na komande.
+// Telegram bot: šalje uzbune i odgovara na komande. Takođe šalje heartbeat ping (4.1).
 // Sve radi u posebnom zadatku u pozadini (na drugom jezgru procesora),
 // pa spora internet veza ne usporava merenje, lampicu ni web stranicu.
 #pragma once

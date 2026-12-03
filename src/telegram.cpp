@@ -10,6 +10,12 @@ const int MESTA_U_REDU = 10;          // koliko poruka može da čeka na slanje
 const int CEKANJE_KOMANDE = 10;       // s: koliko Telegram drži vezu otvorenu dok čeka komandu
 const int PAUZA_POSLE_GRESKE = 5000;  // ms
 
+// Heartbeat (znak života): na svakih 5 min javljamo healthchecks.io da smo živi.
+// Ako se ne javimo 10 min (5 + 5 grace), ON šalje uzbunu, npr. kad nestane struje.
+const unsigned long PERIOD_PINGA = 5UL * 60 * 1000;   // ms, isto kao Period na sajtu
+const unsigned long PONOVI_PING = 30000;              // ms: posle neuspelog pinga probaj brzo opet
+static unsigned long sledeciPing = 0;                 // 0 = pinguj čim se povežemo
+
 struct Poruka {
   char tekst[DUZINA_PORUKE];
 };
@@ -88,6 +94,22 @@ static bool proveriKomande() {
   return true;
 }
 
+// Javi healthchecks.io "živ sam". Adresa je tajna, pa je ne ispisujemo.
+static void posaljiPing() {
+  HTTPClient http;
+  http.begin(klijent, HEALTHCHECK_URL);
+  http.setTimeout(10000);
+  int kod = http.GET();
+  http.end();
+  if (kod == 200) {
+    Serial.println("Heartbeat: ping poslat");
+    sledeciPing = millis() + PERIOD_PINGA;
+  } else {
+    Serial.printf("Heartbeat: ping nije uspeo (kod %d), probaću za 30 s\n", kod);
+    sledeciPing = millis() + PONOVI_PING;
+  }
+}
+
 // Pozadinski zadatak: vrti se zauvek, nezavisno od loop()
 static void zadatak(void*) {
   klijent.setInsecure();  // ne proveravamo sertifikat servera; jednostavnije, a za ovo dovoljno
@@ -116,6 +138,12 @@ static void zadatak(void*) {
         imaPoruku = false;
       }
       vTaskDelay(pdMS_TO_TICKS(PAUZA_POSLE_GRESKE));
+      continue;
+    }
+
+    // (signed) poređenje radi i kad se millis() posle ~49 dana vrati na nulu
+    if (sledeciPing == 0 || (long)(millis() - sledeciPing) >= 0) {
+      posaljiPing();
       continue;
     }
 
