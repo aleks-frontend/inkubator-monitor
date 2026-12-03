@@ -92,7 +92,8 @@ void javiDaRadim() {
   if (vremeStiglo) nvsPrekid.putLong64("ziv", time(nullptr));
 }
 
-// Stranica koju telefon dobije. Sama sebi traži temperaturu na svake 2 s, a istoriju na svaki minut.
+// Stranica koju telefon dobije. Sama sebi traži temperaturu i stanje ciklusa na svake 2 s,
+// a istoriju na svaki minut.
 // Grafik crta sama (SVG), bez spoljnih biblioteka, pa radi i kad mreža nema internet.
 const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
 <html lang="sr">
@@ -123,6 +124,13 @@ const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
           background: #1c1c1e; border-radius: 999px; font-size: 15px; }
   #cilj { color: #8e8e93; }
   #poruka { font-size: 17px; margin: 16px 0 0; line-height: 1.35; }
+  #ciklus { font-size: 22px; font-weight: 600; margin: 22px 0 0; letter-spacing: -0.01em; }
+  #pocni { display: flex; width: 100%; max-width: 320px; margin: 14px auto 0; min-height: 48px;
+           align-items: center; justify-content: center; padding: 0 18px;
+           background: #4cd964; color: #000; border: 0; border-radius: 14px; cursor: pointer;
+           font: 600 17px -apple-system, system-ui, sans-serif; }
+  #pocni:active { opacity: 0.8; }
+  #pocni:disabled { opacity: 0.55; }
 
   .kartica { background: #1c1c1e; border-radius: 20px; padding: 16px; margin-top: 28px; }
   .red { display: flex; justify-content: space-between; align-items: center; }
@@ -165,6 +173,7 @@ const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
     .kartica { margin-top: 0; padding: 24px; border-radius: 24px; }
     #grafik { height: 390px; margin-top: 24px; }
     #statistika { grid-template-columns: repeat(4, 1fr); }
+    #pocni { margin-left: 0; margin-right: auto; }
   }
 </style>
 </head>
@@ -178,6 +187,8 @@ const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
     <div id="vrednost"><span id="broj">--,-</span><small>°C</small></div>
     <div id="pill"><span class="tacka" id="pillTacka"></span><b id="pillTekst">Učitavam…</b><span id="cilj"></span></div>
     <p id="poruka">🥚 Pitam piliće kako su...</p>
+    <p id="ciklus" role="status" hidden></p>
+    <button type="button" id="pocni" hidden>▶️ Počni ciklus</button>
   </section>
 
   <section class="kartica">
@@ -228,12 +239,13 @@ function trajanje(ms) {
   return Math.floor(min / 60) + ' h' + (min % 60 ? ' ' + (min % 60) + ' min' : '');
 }
 
-// fetch koji odustaje posle 5 s, da stranica ne visi kad pločica ne odgovara
-async function uzmi(url) {
+// fetch koji odustaje posle 5 s, da stranica ne visi kad pločica ne odgovara.
+// method je POST za „Počni“; inače GET.
+async function uzmi(url, method) {
   const prekid = new AbortController();
   const tajmer = setTimeout(() => prekid.abort(), 5000);
   try {
-    const r = await fetch(url, { signal: prekid.signal, cache: 'no-store' });
+    const r = await fetch(url, { method: method || 'GET', signal: prekid.signal, cache: 'no-store' });
     return await r.json();
   } finally { clearTimeout(tajmer); }
 }
@@ -244,16 +256,22 @@ let stigao = 0;          // kad je stigao (ms, sat telefona)
 let pokusano = false;    // da li je prvi pokušaj završen
 let ucitavam = false;
 let bioStar = false;
+let verzija = 0;         // raste kad „Počni“ stigne pre /temp, da stari odgovor ne vrati dugme
 
 async function osvezi() {
   if (ucitavam) return;                   // prethodni zahtev još traje
   ucitavam = true;
+  const naPocetku = verzija;
   try {
-    temp = await uzmi('/temp');
-    stigao = Date.now();
-    if (!temp.greska) { LO = temp.donja; HI = temp.gornja; }
+    const novo = await uzmi('/temp');
+    if (naPocetku === verzija) {          // „Počni“ je u međuvremenu već osvežio stanje
+      temp = novo;
+      stigao = Date.now();
+      if (!temp.greska) { LO = temp.donja; HI = temp.gornja; }
+    }
   } catch (e) {}
   ucitavam = false;
+  if (naPocetku !== verzija) return;
   pokusano = true;
   prikazi();
   crtaj();
@@ -306,6 +324,21 @@ function prikazi() {
   $('poruka').textContent = poruka;
   $('vezaTacka').style.background = vezaBoja;
   $('vezaTekst').textContent = veza;
+  prikaziCiklus();
+}
+
+// Stanje ciklusa stiže uz temperaturu. Dugme samo dok ciklus ne traje i veza je sveža.
+function prikaziCiklus() {
+  const el = $('ciklus');
+  if (!temp || temp.ciklus == null) {
+    el.hidden = true;
+    $('pocni').hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.textContent = temp.ciklus;
+  el.style.color = svez() ? '#fff' : BOJA.siva;
+  $('pocni').hidden = !(svez() && temp.pocni);
 }
 
 // ---------- Istorija ----------
@@ -570,6 +603,25 @@ document.querySelectorAll('#periodi button').forEach(b => b.onclick = () => {
 
 new ResizeObserver(() => crtaj()).observe($('grafik'));   // ponovo nacrtaj kad se promeni širina
 
+let saljemPocni = false;
+$('pocni').onclick = async () => {
+  if (saljemPocni || !svez() || !temp || !temp.pocni) return;
+  saljemPocni = true;
+  $('pocni').disabled = true;
+  try {
+    const s = await uzmi('/pocni', 'POST');
+    if (temp && s && s.ciklus != null) {
+      verzija++;
+      temp.ciklus = s.ciklus;
+      temp.pocni = s.pocni;
+      stigao = Date.now();
+    }
+  } catch (e) {}
+  saljemPocni = false;
+  $('pocni').disabled = false;
+  prikazi();
+};
+
 osvezi();
 setInterval(osvezi, 2000);
 setInterval(prikazi, 1000);
@@ -583,14 +635,24 @@ void posaljiStranicu() {
   server.send_P(200, "text/html; charset=utf-8", STRANICA);
 }
 
+// Stanje ciklusa za stranicu: kratak tekst i da li sme da se vidi dugme „Počni“.
+// Dugme sme samo dok ciklus ne traje. Završavanje ciklusa na webu ne postoji.
+String jsonCiklusa() {
+  String s = "\"ciklus\":\"" + String(nadzor.prikaz(time(nullptr)).c_str()) + "\"";
+  s += ",\"pocni\":";
+  s += nadzor.ciklus().traje() ? "false" : "true";
+  return s;
+}
+
 void posaljiTemperaturu() {
   String json;
   if (poslednjaTemp == DEVICE_DISCONNECTED_C) {
-    json = "{\"greska\":true}";
+    json = "{\"greska\":true," + jsonCiklusa() + "}";
   } else {
     json = "{\"t\":" + String(poslednjaTemp, 2) +
            ",\"donja\":" + String(DONJA_GRANICA, 1) +
-           ",\"gornja\":" + String(GORNJA_GRANICA, 1) + "}";
+           ",\"gornja\":" + String(GORNJA_GRANICA, 1) +
+           "," + jsonCiklusa() + "}";
   }
   server.send(200, "application/json", json);
 }
@@ -707,6 +769,16 @@ void ucitajCiklus() {
 }
 
 void posalji(const Odgovor& o) { posaljiTelegram(o.tekst.c_str(), o.dugmad); }
+
+// POST /pocni: ista akcija korisnika kao Telegram dugme „▶️ Počni ciklus“.
+// Samo uključuje nadzor. Ponovljen poziv dok ciklus traje ne menja stanje,
+// a potvrda (ili „već traje“) ide na Telegram, kao i sa dugmeta.
+void pocniCiklus() {
+  Odgovor o = nadzor.akcija(Akcija::POCNI, time(nullptr));
+  if (o.promena) sacuvajCiklus();
+  posalji(o);
+  server.send(200, "application/json", "{" + jsonCiklusa() + "}");
+}
 
 // Komande i dugmad iz Telegrama (vlasnikov chat; ostalo je odbacio telegram.cpp)
 void obradiKomande() {
@@ -877,9 +949,10 @@ void setup() {
   WiFi.setHostname(IME_UREDJAJA);   // ime koje se vidi i u ruteru
   pokreniPretragu();
 
-  server.on("/", posaljiStranicu);        // http://adresa/      -> stranica
-  server.on("/temp", posaljiTemperaturu); // http://adresa/temp  -> samo broj
+  server.on("/", posaljiStranicu);         // http://adresa/      -> stranica
+  server.on("/temp", posaljiTemperaturu);  // temperatura i stanje ciklusa, na 2 s
   server.on("/istorija", posaljiIstoriju); // http://adresa/istorija -> tačke za grafik
+  server.on("/pocni", HTTP_POST, pocniCiklus);  // samo POST: počinje ciklus, nikad ga ne završava
   server.begin();
 
   pokreniTelegram();

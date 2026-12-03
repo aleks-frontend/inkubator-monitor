@@ -138,6 +138,14 @@ std::string Nadzor::temp(time_t sad, float t) const {
   return temperaturaTekst(t) + "\n📋 " + stanjeTekst(sad) + ".";
 }
 
+std::string Nadzor::prikaz(time_t sad) const {
+  if (ciklus_.faza == Faza::ZAGREVANJE) return "Zagrevanje";
+  if (!ciklus_.traje()) return "Nema aktivnog ciklusa";
+  int d = brojDana(sad);
+  if (!d) return "Ciklus aktivan";
+  return "Dan " + std::to_string(d) + " od " + std::to_string(DANA_CIKLUSA);
+}
+
 Pozdrav Nadzor::paljenje(time_t sad, uint32_t sadMs, bool ukljucenje,
                          int64_t poslednjiZivot) const {
   Pozdrav p;
@@ -184,12 +192,19 @@ Pozdrav Nadzor::paljenje(time_t sad, uint32_t sadMs, bool ukljucenje,
   return p;
 }
 
-// ", dan 5 od 21": prvih 24 h od početka je dan 1. Prazno dok tačno vreme nije poznato,
+// Dan aktivnog ciklusa: prvih 24 h od početka je dan 1. 0 dok tačno vreme nije poznato,
 // i dok traje zagrevanje (dan 1 počinje kad se ono završi).
-std::string Nadzor::danTekst(time_t sad) const {
-  if (ciklus_.faza != Faza::AKTIVAN || !vremeJePoznato(sad)) return "";
+int Nadzor::brojDana(time_t sad) const {
+  if (ciklus_.faza != Faza::AKTIVAN || !vremeJePoznato(sad)) return 0;
   int64_t proslo = sad > ciklus_.pocetak ? sad - ciklus_.pocetak : 0;
-  return ", dan " + std::to_string(proslo / DAN + 1) + " od " + std::to_string(DANA_CIKLUSA);
+  return (int)(proslo / DAN + 1);
+}
+
+// ", dan 5 od 21", ili prazno kad brojDana vrati 0.
+std::string Nadzor::danTekst(time_t sad) const {
+  int d = brojDana(sad);
+  if (!d) return "";
+  return ", dan " + std::to_string(d) + " od " + std::to_string(DANA_CIKLUSA);
 }
 
 Odgovor Nadzor::akcija(Akcija a, time_t sad) {

@@ -93,6 +93,10 @@ class Nadzor {
   Odgovor status(time_t sad, float t) const;
   std::string temp(time_t sad, float t) const;
 
+  // Kratak opis stanja: „Nema aktivnog ciklusa“, „Zagrevanje“ ili „Dan 7 od 21“.
+  // Bez tačnog vremena aktivan ciklus je „Ciklus aktivan“ (dan se ne izmišlja).
+  std::string prikaz(time_t sad) const;
+
   // Akcija korisnika. sad je time(nullptr).
   Odgovor akcija(Akcija a, time_t sad);
 
@@ -109,6 +113,7 @@ class Nadzor {
   Stanje trenutnoStanje(float t) const;
   std::string opisUzbune(Stanje s, time_t sad, float t) const;
   std::string danTekst(time_t sad) const;
+  int brojDana(time_t sad) const;  // dan aktivnog ciklusa, ili 0 dok nije poznat
   std::string stanjeTekst(time_t sad) const;
   std::string trajanjeZagrevanja(time_t sad) const;
   std::string temperaturaTekst(float t) const;

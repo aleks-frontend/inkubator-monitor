@@ -87,6 +87,11 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
   - Flash je pun 90,4 %. Još jedna biblioteka (SHT41, HTTPS za heartbeat) i program neće stati.
   - U `platformio.ini`: `board_build.partitions = min_spiffs.csv` → 1,9 MB za program, a ostaje mesta za fajl sistem ako kasnije čuvamo istoriju za svih 21 dan.
 
+## Web — stanje ciklusa
+
+- [x] **Stanje i dugme „Počni ciklus“** (#9): stranica uz temperaturu (na 2 s) pokazuje „Nema aktivnog ciklusa“, „Zagrevanje“ ili „Dan N od 21“. Dugme „▶️ Počni ciklus“ vidi se samo dok ciklus ne traje. POST `/pocni` zove istu akciju kao Telegram dugme, sačuva stanje i pošalje potvrdu. Ponovljen POST dok ciklus traje ništa ne menja. Na webu nema načina da se ciklus završi.
+  - [ ] Ručna provera na telefonu i laptopu
+
 ## Faza 5 — Na licu mesta
 
 - [ ] Granice na 37–38 °C (ili koliko traži inkubator)

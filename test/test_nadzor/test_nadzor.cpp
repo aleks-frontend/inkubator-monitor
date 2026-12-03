@@ -422,6 +422,24 @@ void test_temp_pokazuje_dan_ciklusa() {
                            bez.temp(T0, -127.0).c_str());
 }
 
+// Kratak prikaz za web: tačno „Nema aktivnog ciklusa“, „Zagrevanje“ ili „Dan 7 od 21“.
+// Trajanje zagrevanja i „Ciklus aktivan“ ostaju u /status i /temp.
+void test_prikaz_kaze_nema_ciklusa_zagrevanje_ili_dan() {
+  Nadzor bez(19.0, 21.0);
+  TEST_ASSERT_EQUAL_STRING("Nema aktivnog ciklusa", bez.prikaz(T0).c_str());
+
+  Nadzor z = uZagrevanju();
+  TEST_ASSERT_EQUAL_STRING("Zagrevanje", z.prikaz(T0 + 2 * 3600 + 5 * MINUT).c_str());
+
+  // Dan 1 počinje u T0, pa je 6 dana kasnije dan 7
+  Nadzor n = uCiklusu();
+  TEST_ASSERT_EQUAL_STRING("Dan 7 od 21", n.prikaz(T0 + 6 * DAN).c_str());
+  TEST_ASSERT_EQUAL_STRING("Dan 1 od 21", n.prikaz(T0).c_str());
+  TEST_ASSERT_EQUAL_STRING("Dan 21 od 21", n.prikaz(T0 + 21 * DAN - 1).c_str());
+  // Bez tačnog vremena dan se ne izmišlja
+  TEST_ASSERT_EQUAL_STRING("Ciklus aktivan", n.prikaz(NEPOZNATO).c_str());
+}
+
 // ---- Zagrevanje: od „Počni“ dok temperatura prvi put ne uđe u opseg ----
 
 void test_posle_pocni_hladan_inkubator_ne_izaziva_uzbunu() {
@@ -1058,6 +1076,7 @@ int main() {
   RUN_TEST(test_status_u_ciklusu_nudi_zavrsi);
   RUN_TEST(test_status_bez_ciklusa_nudi_pocni);
   RUN_TEST(test_temp_pokazuje_dan_ciklusa);
+  RUN_TEST(test_prikaz_kaze_nema_ciklusa_zagrevanje_ili_dan);
   RUN_TEST(test_posle_pocni_hladan_inkubator_ne_izaziva_uzbunu);
   RUN_TEST(test_ulazak_u_opseg_posle_30_s_pokrece_aktivan_ciklus);
   RUN_TEST(test_kratak_ulazak_u_opseg_ne_zavrsava_zagrevanje);
