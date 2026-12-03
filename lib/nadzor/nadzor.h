@@ -8,13 +8,6 @@
 #include <string>
 #include <vector>
 
-// Šta je nadzor odlučio posle jednog merenja
-struct Odluka {
-  std::vector<std::string> poruke;  // za Telegram, redom
-  bool uzbuna = false;              // poslednje merenje je van opsega ili je senzor u kvaru
-  bool promena = false;             // faza ciklusa se promenila (kraj zagrevanja): sačuvaj je odmah
-};
-
 // Dugme ispod poruke u Telegramu. podatak se vraća kad ga korisnik pritisne.
 struct Dugme {
   std::string tekst;
@@ -28,8 +21,19 @@ struct Odgovor {
   bool promena = false;  // stanje ciklusa se promenilo: sačuvaj ga odmah
 };
 
+// Šta je nadzor odlučio posle jednog merenja
+struct Odluka {
+  std::vector<std::string> poruke;  // za Telegram, redom
+  std::vector<Odgovor> pitanja;     // poruke sa dugmadima koje nadzor šalje sam (predlog, pitanje,
+                                    // podsetnik); Odgovor je samo oblik: tekst i dugmad. Šalju se posle poruka
+  bool uzbuna = false;              // poslednje merenje je van opsega ili je senzor u kvaru
+  bool promena = false;             // stanje ciklusa se promenilo (faza ili oznaka): sačuvaj ga odmah
+};
+
 // Faza ciklusa inkubacije:
 //   NEMA_CIKLUSA ──[Počni]──▶ ZAGREVANJE ──(uđe u opseg)──▶ AKTIVAN (dan X od 21) ──[Završi]──▶ NEMA_CIKLUSA
+// Bez korisnika (#8): posle predloga bez odgovora i 1 h u opsegu NEMA_CIKLUSA ──▶ AKTIVAN,
+// a 25. dana AKTIVAN ──▶ NEMA_CIKLUSA.
 enum class Faza : uint8_t { NEMA_CIKLUSA = 0, ZAGREVANJE = 1, AKTIVAN = 2 };
 
 // Stanje ciklusa inkubacije. Malo je i važno: pločica ga čuva (NVS) odmah pri svakoj promeni.
@@ -37,6 +41,10 @@ struct Ciklus {
   Faza faza = Faza::NEMA_CIKLUSA;  // Nema ciklusa: uzbune su isključene
   // Unix vreme (s): u zagrevanju kad je počelo (za rok), u aktivnom ciklusu početak dana 1
   int64_t pocetak = 0;
+  // Oznake „već poslato“: čuvaju se, pa se predlozi i podsetnici ne ponavljaju posle restarta
+  bool predlozeno = false;    // nema ciklusa: poslat je predlog „Da počnem ciklus?“
+  bool pitanoHladno = false;  // aktivan ciklus: poslato je pitanje „hladan već 3 h, da li je završen?“
+  uint8_t podsetnikDan = 0;   // aktivan ciklus: dan za koji je poslat podsetnik da se ciklus zatvori
   bool traje() const { return faza != Faza::NEMA_CIKLUSA; }  // zagrevanje ili aktivan
 };
 
@@ -105,6 +113,13 @@ class Nadzor {
   std::string trajanjeZagrevanja(time_t sad) const;
   std::string temperaturaTekst(float t) const;
   void proveriKrajZagrevanja(uint32_t sadMs, time_t sad, float t, Odluka& odluka);
+  void prepoznajPocetak(uint32_t sadMs, time_t sad, float t, Odluka& odluka);
+  void proveriDan(time_t sad, Odluka& odluka);
+  void pitajZaKraj(uint32_t sadMs, Odluka& odluka);
+  void pocniSam(uint32_t sadMs, time_t sad, float t, Odluka& odluka);
+  void zaboraviPrepoznavanje();
+  void pocni(Faza faza, int64_t pocetak);
+  void zatvori();
 
   float donja_, gornja_;
   Ciklus ciklus_;
@@ -113,7 +128,16 @@ class Nadzor {
   uint32_t kandidatOd_ = 0;
   uint32_t pocetakUzbune_ = 0;
   uint32_t poslednjeUpozorenje_ = 0;
+  uint32_t hladnoOd_ = 0;        // od kad je hladno (za pitanje da li je ciklus završen)
   // Zagrevanje: temperatura je u opsegu od kandidatZaKrajOd_, kraj čeka potvrdu kao i uzbune
   bool kandidatZaKraj_ = false;
   uint32_t kandidatZaKrajOd_ = 0;
+  // Nema ciklusa: prepoznavanje da je inkubator upaljen (prelazak praga naviše, pa opseg)
+  bool bioIspodPraga_ = false;  // od poslednjeg ciklusa (ili paljenja) videli smo ga hladnog
+  bool kandidatZaPredlog_ = false;
+  uint32_t kandidatZaPredlogOd_ = 0;
+  bool uOpsegu_ = false;        // posle predloga: u opsegu bez prekida od uOpseguOd_
+  uint32_t uOpseguOd_ = 0;
+  bool ispodPraga_ = false;     // ispod praga bez prekida od ispodPragaOd_ (ugašen posle predloga)
+  uint32_t ispodPragaOd_ = 0;
 };

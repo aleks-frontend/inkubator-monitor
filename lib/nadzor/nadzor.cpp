@@ -9,9 +9,25 @@ static const float HISTEREZA = 0.2;                    // °C: za povratak u red
 
 // Inkubator se zagreva satima; ako ni posle ovoliko nije u opsegu, grejač verovatno ne radi
 static const int64_t SAT = 60 * 60;                  // s
+static const uint32_t SAT_MS = SAT * 1000;           // ms
 static const int64_t ROK_ZAGREVANJA = 6 * SAT;
 
+// Prepoznavanje ciklusa bez korisnika. Kad korisnik ne odgovori, sistem bira nadzor uključen.
+// Nema ciklusa, a temperatura pređe ovoliko ispod donje granice (naviše): inkubator je upaljen
+static const float PRAG_ZAGREVANJA = 5.0;  // °C ispod donje granice
+// Posle predloga bez odgovora: ovoliko u opsegu bez prekida i ciklus počinje sam
+static const uint32_t SAM_POCINJE = 1 * SAT_MS;
+// Predlog bez odgovora, pa je inkubator ovoliko dugo ispod praga: ugašen je, predlog se zaboravlja
+// (kratak pad ispod praga, npr. otvaranje ili restart, ne briše oznaku)
+static const uint32_t UGASEN_POSLE_PREDLOGA = 1 * SAT_MS;
+// Aktivan ciklus, a inkubator je ovoliko sati hladan: jednom pitaj da li je ciklus završen.
+// Ciklus se nikad ne zatvara sam zbog hladnoće ili greške senzora.
+static const uint32_t HLADNO_PITAJ_SATI = 3;
+
 static const int DANA_CIKLUSA = 21;   // koliko traje inkubacija kokošjih jaja
+// Ljudi zaborave da zatvore ciklus: od dana 21 podsetnik jednom dnevno, a dana 25 se zatvara sam
+static const int DAN_PODSETNIKA = DANA_CIKLUSA;
+static const int DAN_ZATVARANJA = 25;
 static const time_t DAN = 24 * 60 * 60;  // s
 // Pločica čuva znak života na svaki minut, a restart traje sekunde: duži razmak je period
 // kad pločica nije radila
@@ -45,6 +61,8 @@ static std::string trajanjeMinuta(uint64_t min) {
   if (min < 60) return std::to_string(min) + " min";
   return std::to_string(min / 60) + " h " + std::to_string(min % 60) + " min";
 }
+
+static const char* const UZBUNE_ISKLJUCENE = "Uzbune su isključene, a merenje i grafik rade i dalje.";
 
 std::string Nadzor::opisUzbune(Stanje s, time_t sad, float t) const {
   std::string temp = greskaSenzora(t) ? "" : ": " + broj(t) + " °C " + opseg();
@@ -83,6 +101,7 @@ bool akcijaIzPodatka(const std::string& podatak, Akcija& a) {
 static Dugme dugmePocni() { return {"▶️ Počni ciklus", POCNI}; }
 static Dugme dugmeZavrsi() { return {"⏹ Završi ciklus", ZAVRSI}; }
 static Dugme dugmeNastavi() { return {"▶️ Nastavi", NASTAVI}; }
+static Dugme dugmeNeNastavi() { return {"Ne, nastavi", NASTAVI}; }
 
 // "Ciklus aktivan, dan 5 od 21", "Zagrevanje, traje 2 h 5 min" ili "Nema aktivnog ciklusa"
 std::string Nadzor::stanjeTekst(time_t sad) const {
@@ -191,9 +210,7 @@ Odgovor Nadzor::akcija(Akcija a, time_t sad) {
       return o;
     }
     // Inkubator je na početku hladan satima: prvo se zagreva
-    ciklus_.faza = Faza::ZAGREVANJE;
-    ciklus_.pocetak = sad;
-    kandidatZaKraj_ = false;  // novo zagrevanje ima svoju potvrdu
+    pocni(Faza::ZAGREVANJE, sad);
     o.promena = true;
     o.tekst = "▶️ Ciklus je počeo, inkubator se zagreva.\nJaviću kad temperatura uđe u opseg " +
               opseg() + ". Do tada ne javljam da je hladno, a ostale uzbune rade.";
@@ -211,13 +228,29 @@ Odgovor Nadzor::akcija(Akcija a, time_t sad) {
     o.tekst = "ℹ️ Nema aktivnog ciklusa, nema šta da se završi.";
     return o;
   }
-  o.tekst = "⏹ Ciklus je završen" + danTekst(sad) + ".\n"
-            "Uzbune su isključene, a merenje i grafik rade i dalje.";
-  ciklus_.faza = Faza::NEMA_CIKLUSA;
+  o.tekst = "⏹ Ciklus je završen" + danTekst(sad) + ".\n" + UZBUNE_ISKLJUCENE;
+  zatvori();
   o.promena = true;
+  return o;
+}
+
+// Novi ciklus (od „Počni“ u zagrevanje, ili sam u aktivan): oznake „već poslato“ iz prošlog
+// ciklusa ne važe
+void Nadzor::pocni(Faza faza, int64_t pocetak) {
+  Ciklus c;
+  c.faza = faza;
+  c.pocetak = pocetak;
+  ciklus_ = c;
+  kandidatZaKraj_ = false;  // ako počinje zagrevanje, ono ima svoju potvrdu
+  zaboraviPrepoznavanje();
+}
+
+// Kraj ciklusa (od „Završi“ ili sam, 25. dana)
+void Nadzor::zatvori() {
+  ciklus_ = Ciklus();
   // Uzbuna iz ovog ciklusa se zaboravlja: sledeći ciklus kreće od „sve je u redu“
   prijavljeno_ = kandidat_ = U_REDU;
-  return o;
+  zaboraviPrepoznavanje();  // inkubator je još topao: predlog tek posle novog zagrevanja
 }
 
 // Zagrevanje se završava kad temperatura uđe u opseg i ostane u njemu POTVRDA ms.
@@ -242,9 +275,100 @@ void Nadzor::proveriKrajZagrevanja(uint32_t sadMs, time_t sad, float t, Odluka& 
   odluka.poruke.push_back("✅ Temperatura je u opsegu, nadzor je aktivan" + danTekst(sad) + ".");
 }
 
+// Prepoznavanje počinje iz početka: predlog tek kad se vidi novo zagrevanje
+void Nadzor::zaboraviPrepoznavanje() {
+  bioIspodPraga_ = kandidatZaPredlog_ = uOpsegu_ = ispodPraga_ = false;
+}
+
+// Nema ciklusa: kad temperatura pređe prag naviše (posle potvrde), jednom predloži ciklus.
+// Bez prelaska (npr. posle „Završi“ inkubator je i dalje topao) nema ni predloga.
+void Nadzor::prepoznajPocetak(uint32_t sadMs, time_t sad, float t, Odluka& odluka) {
+  if (greskaSenzora(t)) {
+    kandidatZaPredlog_ = uOpsegu_ = false;
+    return;
+  }
+  if (t < donja_ - PRAG_ZAGREVANJA) {
+    bioIspodPraga_ = true;
+    kandidatZaPredlog_ = uOpsegu_ = false;
+    if (!ispodPraga_) {
+      ispodPraga_ = true;
+      ispodPragaOd_ = sadMs;
+    }
+    if (ciklus_.predlozeno && sadMs - ispodPragaOd_ >= UGASEN_POSLE_PREDLOGA) {
+      ciklus_.predlozeno = false;  // ugašen: sledeće paljenje dobija novi predlog
+      odluka.promena = true;
+    }
+    return;
+  }
+  ispodPraga_ = false;
+  if (ciklus_.predlozeno) {
+    pocniSam(sadMs, sad, t, odluka);
+    return;
+  }
+  if (!bioIspodPraga_) return;
+  if (!kandidatZaPredlog_) {
+    kandidatZaPredlog_ = true;
+    kandidatZaPredlogOd_ = sadMs;
+  }
+  if (sadMs - kandidatZaPredlogOd_ < POTVRDA) return;
+  ciklus_.predlozeno = true;
+  kandidatZaPredlog_ = false;
+  odluka.promena = true;
+  odluka.pitanja.push_back({"🌡 Izgleda da si upalio inkubator. Da počnem ciklus?", {dugmePocni()}});
+}
+
+// Predlog je poslat, a korisnik ćuti: posle SAM_POCINJE u opsegu ciklus počinje sam. Temperatura
+// je već u opsegu, pa nema zagrevanja: aktivan ciklus, a dan 1 od ulaska u opseg.
+// Bez tačnog vremena (dan ciklusa ne bi mogao da se broji) čeka NTP.
+void Nadzor::pocniSam(uint32_t sadMs, time_t sad, float t, Odluka& odluka) {
+  if (t < donja_ || t > gornja_) {
+    uOpsegu_ = false;
+    return;
+  }
+  if (!uOpsegu_) {
+    uOpsegu_ = true;
+    uOpseguOd_ = sadMs;
+  }
+  uint32_t proslo = sadMs - uOpseguOd_;
+  if (proslo < SAM_POCINJE || !vremeJePoznato(sad)) return;
+  pocni(Faza::AKTIVAN, sad - proslo / 1000);
+  odluka.promena = true;
+  odluka.pitanja.push_back(
+      {"▶️ Ciklus je počeo sam: temperatura je u opsegu već " + trajanjeMinuta(proslo / 60000) +
+           ", a nisi odgovorio.\nNadzor je aktivan" + danTekst(sad) +
+           ". Ako ciklus nije počeo, završi ga.",
+       {dugmeZavrsi()}});
+}
+
+// Kraj ciklusa po kalendaru: od DAN_PODSETNIKA podsetnik jednom dnevno (na početku dana
+// ciklusa), a DAN_ZATVARANJA se ciklus zatvara sam. Bez tačnog vremena dan se ne zna.
+void Nadzor::proveriDan(time_t sad, Odluka& odluka) {
+  if (ciklus_.faza != Faza::AKTIVAN || !vremeJePoznato(sad) || sad < ciklus_.pocetak) return;
+  int64_t dan = (sad - ciklus_.pocetak) / DAN + 1;
+  if (dan >= DAN_ZATVARANJA) {
+    zatvori();
+    odluka.promena = true;
+    odluka.poruke.push_back("⏹ Ciklus traje već " + std::to_string(dan) +
+                            " dana, pa sam ga zatvorio.\n" + UZBUNE_ISKLJUCENE);
+    return;
+  }
+  if (dan < DAN_PODSETNIKA || dan <= ciklus_.podsetnikDan) return;
+  ciklus_.podsetnikDan = (uint8_t)dan;
+  odluka.promena = true;
+  odluka.pitanja.push_back({"📅 Dan " + std::to_string(dan) + " od " +
+                                std::to_string(DANA_CIKLUSA) +
+                                ": vreme je da se ciklus završi.\nAko ga ne završiš, zatvoriću ga "
+                                "sam " + std::to_string(DAN_ZATVARANJA) + ". dana.",
+                            {dugmeZavrsi()}});
+}
+
 Odluka Nadzor::merenje(uint32_t sadMs, time_t sad, float t) {
   Odluka odluka;
-  if (!ciklus_.traje()) return odluka;  // nema ciklusa: merimo, ali ne uzbunjujemo
+  proveriDan(sad, odluka);
+  if (!ciklus_.traje()) {  // nema ciklusa: merimo i prepoznajemo početak, ali ne uzbunjujemo
+    prepoznajPocetak(sadMs, sad, t, odluka);
+    return odluka;
+  }
 
   if (ciklus_.faza == Faza::ZAGREVANJE) proveriKrajZagrevanja(sadMs, sad, t, odluka);
   // Tokom zagrevanja hladno je očekivano: ni poruke ni lampice do roka. Rok se meri tačnim
@@ -267,7 +391,12 @@ Odluka Nadzor::merenje(uint32_t sadMs, time_t sad, float t) {
     if (kandidat_ == U_REDU) {
       odluka.poruke.push_back("🐣 Sve je opet u redu: " + broj(t) + " °C " + opseg() +
                               "\nUzbuna je trajala " + trajanjeMinuta((sadMs - pocetakUzbune_) / 60000) + ".");
+      if (ciklus_.pitanoHladno) {  // sledeća hladnoća je nova priča: može opet da se pita
+        ciklus_.pitanoHladno = false;
+        odluka.promena = true;
+      }
     } else {
+      if (kandidat_ == HLADNO) hladnoOd_ = kandidatOd_;
       if (prijavljeno_ == U_REDU) pocetakUzbune_ = kandidatOd_;  // uzbuna tek počinje
       odluka.poruke.push_back(opisUzbune(kandidat_, sad, t));
       poslednjeUpozorenje_ = sadMs;
@@ -279,5 +408,19 @@ Odluka Nadzor::merenje(uint32_t sadMs, time_t sad, float t) {
                             opisUzbune(prijavljeno_, sad, t));
     poslednjeUpozorenje_ = sadMs;
   }
+  pitajZaKraj(sadMs, odluka);
   return odluka;
+}
+
+// Aktivan ciklus, a hladno je HLADNO_PITAJ_SATI: možda je inkubator namerno ugašen. Jednom pitaj;
+// uzbune se nastavljaju, a ciklus ostaje otvoren dok korisnik ne odgovori.
+void Nadzor::pitajZaKraj(uint32_t sadMs, Odluka& odluka) {
+  if (ciklus_.faza != Faza::AKTIVAN || prijavljeno_ != HLADNO || ciklus_.pitanoHladno ||
+      sadMs - hladnoOd_ < HLADNO_PITAJ_SATI * SAT_MS)
+    return;
+  ciklus_.pitanoHladno = true;
+  odluka.promena = true;
+  odluka.pitanja.push_back({"❓ Inkubator je hladan već " + std::to_string(HLADNO_PITAJ_SATI) +
+                                " h. Da li je ciklus završen?",
+                            {dugmeZavrsi(), dugmeNeNastavi()}});
 }

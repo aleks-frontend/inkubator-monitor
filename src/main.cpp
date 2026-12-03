@@ -683,6 +683,10 @@ void sacuvajCiklus() {
   nvs.putLong64("pocetak", c.pocetak);
   nvs.putUChar("faza", (uint8_t)c.faza);
   nvs.remove("aktivan");  // stari zapis (pre zagrevanja): faza ga zamenjuje
+  // Oznake „već poslato“: da se predlozi i podsetnici ne ponove posle restarta
+  nvs.putBool("predlog", c.predlozeno);
+  nvs.putBool("pitanoHladno", c.pitanoHladno);
+  nvs.putUChar("podsetnik", c.podsetnikDan);
 }
 
 void ucitajCiklus() {
@@ -693,6 +697,9 @@ void ucitajCiklus() {
   uint8_t staraFaza = (uint8_t)(nvs.getBool("aktivan", false) ? Faza::AKTIVAN : Faza::NEMA_CIKLUSA);
   uint8_t faza = nvs.getUChar("faza", staraFaza);
   c.faza = faza <= (uint8_t)Faza::AKTIVAN ? (Faza)faza : Faza::NEMA_CIKLUSA;
+  c.predlozeno = nvs.getBool("predlog", false);
+  c.pitanoHladno = nvs.getBool("pitanoHladno", false);
+  c.podsetnikDan = nvs.getUChar("podsetnik", 0);
   nadzor.obnovi(c);
   Serial.println(c.faza == Faza::AKTIVAN      ? "Ciklus: aktivan"
                  : c.faza == Faza::ZAGREVANJE ? "Ciklus: zagrevanje"
@@ -753,8 +760,9 @@ void pozdravi() {
 void proveriUzbunu(float t) {
   Odluka odluka = nadzor.merenje(millis(), time(nullptr), t);
   uzbuna = odluka.uzbuna;
-  if (odluka.promena) sacuvajCiklus();  // kraj zagrevanja: faza i početak dana 1
+  if (odluka.promena) sacuvajCiklus();  // faza, početak dana 1 ili oznaka „već poslato“
   for (const std::string& poruka : odluka.poruke) posaljiTelegram(poruka.c_str());
+  for (const Odgovor& pitanje : odluka.pitanja) posalji(pitanje);  // predlog, pitanje, podsetnik
 }
 
 // Pali/gasi lampicu bez delay(): sporo kad je sve u redu, brzo kad je uzbuna
