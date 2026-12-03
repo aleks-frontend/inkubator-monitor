@@ -9,7 +9,7 @@
 
 // Šta je korisnik tražio (kucana komanda ili dugme). Odgovor sastavlja loop(),
 // jer su tamo nadzor i temperatura; zadatak Telegrama ih ne dira.
-enum class Komanda : uint8_t { TEMP, STATUS, POCNI, ZAVRSI };
+enum class Komanda : uint8_t { TEMP, STATUS, POCNI, ZAVRSI, NASTAVI };
 
 // Pokreće pozadinski zadatak. Zove se jednom, iz setup().
 void pokreniTelegram();

@@ -9,6 +9,9 @@ static const float HISTEREZA = 0.2;                    // °C: za povratak u red
 
 static const int DANA_CIKLUSA = 21;   // koliko traje inkubacija kokošjih jaja
 static const time_t DAN = 24 * 60 * 60;  // s
+// Pločica čuva znak života na svaki minut, a restart traje sekunde: duži razmak je period
+// kad pločica nije radila
+static const int64_t NAJDUZI_RAZMAK = 2 * 60;  // s
 
 static const float NEMA_SENZORA = -127.0;  // biblioteka vraća -127 kad ne razume senzor
 static const float NIJE_IZMERIO = 85.0;    // početna vrednost u senzoru: merenje nije završeno
@@ -34,8 +37,7 @@ std::string Nadzor::opseg() const {
 }
 
 // 47 min, 2 h 5 min
-static std::string trajanjeTekst(uint32_t ms) {
-  uint32_t min = ms / 60000;
+static std::string trajanjeMinuta(uint64_t min) {
   if (min < 60) return std::to_string(min) + " min";
   return std::to_string(min / 60) + " h " + std::to_string(min % 60) + " min";
 }
@@ -60,16 +62,19 @@ Nadzor::Stanje Nadzor::trenutnoStanje(float t) const {
 
 static const char* const POCNI = "pocni";
 static const char* const ZAVRSI = "zavrsi";
+static const char* const NASTAVI = "nastavi";
 
 bool akcijaIzPodatka(const std::string& podatak, Akcija& a) {
   if (podatak == POCNI) a = Akcija::POCNI;
   else if (podatak == ZAVRSI) a = Akcija::ZAVRSI;
+  else if (podatak == NASTAVI) a = Akcija::NASTAVI;
   else return false;
   return true;
 }
 
 static Dugme dugmePocni() { return {"▶️ Počni ciklus", POCNI}; }
 static Dugme dugmeZavrsi() { return {"⏹ Završi ciklus", ZAVRSI}; }
+static Dugme dugmeNastavi() { return {"▶️ Nastavi", NASTAVI}; }
 
 // "Ciklus aktivan, dan 5 od 21" ili "Nema aktivnog ciklusa"
 std::string Nadzor::stanjeTekst(time_t sad) const {
@@ -96,16 +101,45 @@ std::string Nadzor::temp(time_t sad, float t) const {
   return temperaturaTekst(t) + "\n📋 " + stanjeTekst(sad) + ".";
 }
 
-Odgovor Nadzor::paljenje(time_t sad, bool ukljucenje) const {
-  Odgovor o;
-  o.tekst = ukljucenje ? "🔌 Uključen sam. " : "🔄 Restartovao sam se. ";
+Pozdrav Nadzor::paljenje(time_t sad, uint32_t sadMs, bool ukljucenje,
+                         int64_t poslednjiZivot) const {
+  Pozdrav p;
+  if (vremeJePoznato(sad) && vremeJePoznato(poslednjiZivot)) {
+    int64_t upaljena = vremeUnazad(sad, sadMs, 0);
+    if (upaljena - poslednjiZivot > NAJDUZI_RAZMAK) {
+      p.imaPrekid = true;
+      p.prekid.od = poslednjiZivot;
+      p.prekid.do_ = upaljena;
+      p.prekid.bezStruje = ukljucenje;
+    }
+  }
+
+  Odgovor& o = p.poruka;
+  // Struja se vratila posle rada (a ne prvo uključenje ili kratko izvlačenje)
+  bool strujaSeVratila = ukljucenje && (p.imaPrekid || (vremeJePoznato(poslednjiZivot) &&
+                                                         !vremeJePoznato(sad)));
+  if (p.imaPrekid) {
+    // Zaokruženo na minut: znak života je star najviše minut
+    std::string trajanje = trajanjeMinuta((uint64_t)(p.prekid.do_ - p.prekid.od + 30) / 60);
+    o.tekst = ukljucenje ? "🔌 Struja se vratila, nije je bilo " + trajanje + ". "
+                         : "🔄 Restartovao sam se, nisam radio " + trajanje + ". ";
+  } else if (strujaSeVratila) {
+    o.tekst = "🔌 Struja se vratila. ";  // radila je ranije, ali bez NTP-a ne znamo koliko je stajala
+  } else {
+    o.tekst = ukljucenje ? "🔌 Uključen sam. " : "🔄 Restartovao sam se. ";
+  }
   if (!ciklus_.aktivan) {
     o.tekst += "Nema aktivnog ciklusa. Da li počinjemo?";
     o.dugmad.push_back(dugmePocni());
-    return o;
+    return p;
   }
   o.tekst += "Ciklus se nastavlja" + danTekst(sad) + ".\nPratim temperaturu " + opseg() + ".";
-  return o;
+  // Možda je inkubator namerno ugašen na kraju ciklusa: ponudi da se ciklus završi
+  if (strujaSeVratila) {
+    o.dugmad.push_back(dugmeZavrsi());
+    o.dugmad.push_back(dugmeNastavi());
+  }
+  return p;
 }
 
 // ", dan 5 od 21": prvih 24 h od početka je dan 1. Prazno dok tačno vreme nije poznato.
@@ -133,6 +167,12 @@ Odgovor Nadzor::akcija(Akcija a, time_t sad) {
     o.promena = true;
     o.tekst = "▶️ Ciklus je počeo" + danTekst(sad) + ".\nPratim temperaturu " + opseg() +
               " i javljam uzbune.";
+    return o;
+  }
+
+  if (a == Akcija::NASTAVI) {  // ništa se ne menja, samo potvrda
+    o.tekst = ciklus_.aktivan ? "👍 Ciklus se nastavlja" + danTekst(sad) + "."
+                              : "ℹ️ Nema aktivnog ciklusa.";
     return o;
   }
 
@@ -166,7 +206,7 @@ Odluka Nadzor::merenje(uint32_t sad, float t) {
     // Stanje se promenilo i potrajalo je dovoljno dugo
     if (kandidat_ == U_REDU) {
       odluka.poruke.push_back("🐣 Sve je opet u redu: " + broj(t) + " °C " + opseg() +
-                              "\nUzbuna je trajala " + trajanjeTekst(sad - pocetakUzbune_) + ".");
+                              "\nUzbuna je trajala " + trajanjeMinuta((sad - pocetakUzbune_) / 60000) + ".");
     } else {
       if (prijavljeno_ == U_REDU) pocetakUzbune_ = kandidatOd_;  // uzbuna tek počinje
       odluka.poruke.push_back(opisUzbune(kandidat_, t));
@@ -175,7 +215,7 @@ Odluka Nadzor::merenje(uint32_t sad, float t) {
     prijavljeno_ = kandidat_;
   } else if (prijavljeno_ != U_REDU && sad - poslednjeUpozorenje_ >= PONAVLJANJE) {
     // Uzbuna i dalje traje: podseti, ali ne češće od PONAVLJANJE
-    odluka.poruke.push_back("⏰ Uzbuna traje već " + trajanjeTekst(sad - pocetakUzbune_) + "\n" +
+    odluka.poruke.push_back("⏰ Uzbuna traje već " + trajanjeMinuta((sad - pocetakUzbune_) / 60000) + "\n" +
                             opisUzbune(prijavljeno_, t));
     poslednjeUpozorenje_ = sad;
   }

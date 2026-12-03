@@ -62,6 +62,36 @@ Preferences nvs;
 const unsigned long CEKANJE_VREMENA = 2UL * 60 * 1000;  // ms
 bool pozdravPoslat = false;
 
+// Nestanak struje: dok radi i zna tačno vreme, pločica na svaki minut upiše u NVS „radim“
+// (Unix vreme). Pri paljenju nadzor to uporedi sa vremenom paljenja i prepozna period kad
+// pločica nije radila (lib/nadzor). Periodi se čuvaju u NVS-u i crtaju na grafiku kao sive zone.
+// Upis na minut je ~0,5 miliona upisa godišnje: NVS ih raspoređuje po celoj particiji.
+Preferences nvsPrekid;
+int64_t poslednjiZivot = 0;           // sačuvano pre ovog paljenja (0 = ne zna se)
+const size_t NAJVISE_PREKIDA = 16;    // pamtimo samo poslednje periode
+std::vector<Prekid> prekidi;          // od najstarijeg ka najnovijem
+
+void ucitajPrekide() {
+  nvsPrekid.begin("prekid", false);
+  poslednjiZivot = nvsPrekid.getLong64("ziv", 0);
+  if (!nvsPrekid.isKey("lista")) return;
+  size_t bajtova = nvsPrekid.getBytesLength("lista");
+  if (bajtova % sizeof(Prekid) || bajtova > NAJVISE_PREKIDA * sizeof(Prekid)) return;  // nije naš zapis
+  prekidi.resize(bajtova / sizeof(Prekid));
+  nvsPrekid.getBytes("lista", prekidi.data(), bajtova);
+}
+
+void zapamtiPrekid(const Prekid& p) {
+  prekidi.push_back(p);
+  if (prekidi.size() > NAJVISE_PREKIDA) prekidi.erase(prekidi.begin());
+  nvsPrekid.putBytes("lista", prekidi.data(), prekidi.size() * sizeof(Prekid));
+}
+
+// Na svaki minut: „pločica radi u ovom trenutku“ (samo kad se zna tačno vreme)
+void javiDaRadim() {
+  if (vremeStiglo) nvsPrekid.putLong64("ziv", time(nullptr));
+}
+
 // Stranica koju telefon dobije. Sama sebi traži temperaturu na svake 2 s, a istoriju na svaki minut.
 // Grafik crta sama (SVG), bez spoljnih biblioteka, pa radi i kad mreža nema internet.
 const char STRANICA[] PROGMEM = R"HTML(<!doctype html>
@@ -397,8 +427,29 @@ function crtaj() {
     s += `<line x1="${L}" x2="${W - R}" y1="${f(yy)}" y2="${f(yy)}" stroke="rgba(76,217,100,0.55)" stroke-dasharray="3 4"/>`;
   }
 
-  // Periodi bez signala
+  // Periodi kad pločica nije radila (sa pločice, preživljavaju restart): siva zona
+  // sa uzrokom, početkom, krajem i trajanjem
+  const zone = [];
+  let krajOznake = -Infinity;           // da se oznake susednih zona ne preklope
+  for (const p of ist.prekidi || []) {
+    const a = p.od * 1000, b = p.do * 1000;
+    if (b <= t0 || a >= t1) continue;
+    const xa = Math.max(x(a), L), xb = Math.max(Math.min(x(b), W - R), xa + 2);
+    const min = Math.round((b - a) / 60000);
+    const tekst = (p.bezStruje ? '⚡ bez struje ' : '🔄 restart ') + hhmm(a) + '–' + hhmm(b) +
+                  ' · ' + trajanje(min * 60000);
+    zone.push({ a, b, xa, xb, tekst });
+    s += `<rect x="${f(xa)}" y="${T}" width="${f(xb - xa)}" height="${H - T - B}" fill="rgba(142,142,147,0.28)"/>`;
+    const sirina = tekst.length * 5.5, sredina = (xa + xb) / 2;
+    const ox = Math.min(Math.max(sredina, L + sirina / 2), W - R - sirina / 2);
+    if (ox - sirina / 2 < krajOznake + 6) continue;
+    krajOznake = ox + sirina / 2;
+    s += `<text class="rupa" x="${f(ox)}" y="${T + 12}" text-anchor="middle">${tekst}</text>`;
+  }
+
+  // Periodi bez signala (osim onih za koje se zna da pločica nije radila)
   for (const [a, b] of rupe) {
+    if (zone.some(z => a < z.b && b > z.a)) continue;
     const xa = x(a), xb = x(b);
     s += `<rect x="${f(xa)}" y="${T}" width="${f(xb - xa)}" height="${H - T - B}" fill="rgba(255,255,255,0.06)"/>`;
     if (xb - xa > 64) s += `<text class="rupa" x="${f((xa + xb) / 2)}" y="${T + 12}" text-anchor="middle">bez signala</text>`;
@@ -461,14 +512,25 @@ function crtaj() {
   svg.setAttribute('width', W);
   svg.setAttribute('height', H);
   svg.innerHTML = s;
-  geo = { tacke, x, y, W };
+  geo = { tacke, x, y, W, zone };
   if (kurzorX !== null) pokaziKurzor();
 }
 
 // ---------- Crosshair ----------
 function pokaziKurzor() {
   if (!geo) return;
-  const { tacke, x, y, W } = geo;
+  const { tacke, x, y, W, zone } = geo;
+  // Preko sive zone: šta se desilo (zona može biti uska, pa je oznaka tu i na dodir)
+  const z = zone.find(z => kurzorX >= z.xa - 4 && kurzorX <= z.xb + 4);
+  if (z) {
+    const cx = (z.xa + z.xb) / 2;
+    $('kLinija').setAttribute('x1', cx); $('kLinija').setAttribute('x2', cx);
+    $('kTacka').setAttribute('visibility', 'hidden');
+    $('kurzor').setAttribute('visibility', 'visible');
+    pokaziTip(z.tekst, cx, W);
+    return;
+  }
+  $('kTacka').removeAttribute('visibility');
   let p = tacke[0];
   for (const q of tacke) if (Math.abs(x(q.t) - kurzorX) < Math.abs(x(p.t) - kurzorX)) p = q;
   const cx = x(p.t), cy = y(p.v);
@@ -476,10 +538,14 @@ function pokaziKurzor() {
   $('kTacka').setAttribute('cx', cx); $('kTacka').setAttribute('cy', cy);
   $('kTacka').setAttribute('fill', BOJA[zona(p.v)]);
   $('kurzor').setAttribute('visibility', 'visible');
+  pokaziTip(hhmm(p.t) + ' · ' + zarez(p.v) + ' °C', cx, W);
+}
+// Oblačić iznad grafika, centriran na x, a da ne izađe van ivica
+function pokaziTip(tekst, x, W) {
   const tip = $('tip');
-  tip.textContent = hhmm(p.t) + ' · ' + zarez(p.v) + ' °C';
+  tip.textContent = tekst;
   tip.hidden = false;
-  tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, cx - tip.offsetWidth / 2)) + 'px';
+  tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, x - tip.offsetWidth / 2)) + 'px';
 }
 function sakrijKurzor() {
   kurzorX = null;
@@ -533,6 +599,7 @@ void posaljiTemperaturu() {
 void sacuvajTacku() {
   float tacka = brojMerenjaMinuta > 0 ? zbirMinuta / brojMerenjaMinuta : NAN;
   istorija.tacka(millis(), time(nullptr), tacka);
+  javiDaRadim();
   zbirMinuta = 0;
   brojMerenjaMinuta = 0;
 }
@@ -542,6 +609,8 @@ void sacuvajTacku() {
 //   starost pre koliko s je upisana poslednja tačka
 //   vreme   kada je upisana poslednja tačka (Unix sekunde, UTC); nema ga dok NTP ne stigne,
 //           a posle restarta ga ima odmah za istoriju sačuvanu na flešu
+//   prekidi periodi kad pločica nije radila, od najstarijeg: {od, do (Unix s), bezStruje
+//           (true = nestanak struje, false = restart)}; sa fleša, pa su tu i posle restarta
 //   t       temperature, null gde senzor ili pločica nije radila
 void posaljiIstoriju() {
   Prozor pr = istorija.poslednje(MINUTA_NA_GRAFIKU);
@@ -555,7 +624,14 @@ void posaljiIstoriju() {
          ",\"donja\":" + String(DONJA_GRANICA, 1) +
          ",\"gornja\":" + String(GORNJA_GRANICA, 1);
   if (pr.imaVreme) json += ",\"vreme\":" + String((unsigned long)pr.vreme);
-  json += ",\"t\":[";
+  json += ",\"prekidi\":[";
+  for (size_t i = 0; i < prekidi.size(); i++) {
+    if (i > 0) json += ',';
+    json += "{\"od\":" + String((unsigned long)prekidi[i].od) +
+            ",\"do\":" + String((unsigned long)prekidi[i].do_) +
+            ",\"bezStruje\":" + (prekidi[i].bezStruje ? "true" : "false") + "}";
+  }
+  json += "],\"t\":[";
   for (size_t i = 0; i < pr.t.size(); i++) {
     float v = pr.t[i];
     if (i > 0) json += ',';
@@ -633,8 +709,12 @@ void obradiKomande() {
         posalji(nadzor.status(sad, poslednjaTemp));
         break;
       case Komanda::POCNI:
-      case Komanda::ZAVRSI: {
-        Odgovor o = nadzor.akcija(k == Komanda::POCNI ? Akcija::POCNI : Akcija::ZAVRSI, sad);
+      case Komanda::ZAVRSI:
+      case Komanda::NASTAVI: {
+        Akcija a = k == Komanda::POCNI    ? Akcija::POCNI
+                   : k == Komanda::ZAVRSI ? Akcija::ZAVRSI
+                                          : Akcija::NASTAVI;
+        Odgovor o = nadzor.akcija(a, sad);
         if (o.promena) sacuvajCiklus();
         posalji(o);
         break;
@@ -643,11 +723,24 @@ void obradiKomande() {
   }
 }
 
-// Poruka pri paljenju, kad stigne tačno vreme (ili posle CEKANJE_VREMENA bez njega)
+// Poruka pri paljenju, kad stigne tačno vreme (ili posle CEKANJE_VREMENA bez njega).
+// Uz nju i period kad pločica nije radila, ako ga je bilo.
 void pozdravi() {
   if (pozdravPoslat || (!vremeStiglo && millis() < CEKANJE_VREMENA)) return;
   pozdravPoslat = true;
-  posalji(nadzor.paljenje(time(nullptr), esp_reset_reason() == ESP_RST_POWERON));
+  time_t sad = time(nullptr);
+  // Kad se struja vraća neravnomerno, ESP32 umesto POWERON često javi BROWNOUT (napon je pao)
+  esp_reset_reason_t razlog = esp_reset_reason();
+  bool ukljucenje = razlog == ESP_RST_POWERON || razlog == ESP_RST_BROWNOUT;
+  Pozdrav p = nadzor.paljenje(sad, millis(), ukljucenje, poslednjiZivot);
+  if (p.imaPrekid) {
+    zapamtiPrekid(p.prekid);
+  } else if (!vremeJePoznato(sad)) {
+    // Bez NTP-a se ne zna koliko je pločica stajala. Stari znak života se briše: dok vreme
+    // ne stigne, ovo paljenje ga ne obnavlja, pa bi sledeće paljenje videlo lažan period.
+    nvsPrekid.remove("ziv");
+  }
+  posalji(p.poruka);
 }
 
 // Zove se posle svakog merenja: nadzor odlučuje o lampici i šta šaljemo na Telegram
@@ -763,6 +856,7 @@ void setup() {
   fles.pokreni();                   // istorija sa fleša: grafik nastavlja gde je stao
   istorija.ucitaj();
   ucitajCiklus();                   // da li ciklus traje i od kada
+  ucitajPrekide();                  // kad je pločica poslednji put radila i raniji periodi
 
   WiFi.mode(WIFI_STA);              // STA = klijent, kao telefon
   WiFi.setHostname(IME_UREDJAJA);   // ime koje se vidi i u ruteru

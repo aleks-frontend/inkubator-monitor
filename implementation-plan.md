@@ -66,6 +66,8 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
 - [x] **3.5** Uzbuna kad se senzor ne javlja
 - [x] **3.6** Komanda `/temp` u Telegramu vraća trenutnu temperaturu
 - [x] **3.7** (opciono) Poruka „pločica je ponovo uključena“ posle nestanka struje
+- [x] **3.8 Nestanak struje: poruka i siva zona na grafiku** (#6): pločica na svaki minut upiše u NVS „radim“ (tačno vreme). Pri paljenju nadzor (`lib/nadzor`) uporedi taj trenutak sa vremenom paljenja: razmak duži od 2 min je period „nije radila“, „⚡ bez struje“ ako je restart zbog uključenja napajanja (ili pada napona, BROWNOUT), inače „restart“. Poruka „🔌 Struja se vratila, nije je bilo 35 min.“ u aktivnom ciklusu ima dugmad [⏹ Završi ciklus] [▶️ Nastavi]. Bez NTP-a poruka ide bez trajanja (posle 2 min), a period se ne beleži. Poslednjih 16 perioda je u NVS-u, `/istorija` ih šalje kao `prekidi`, a grafik ih crta kao sive zone sa početkom, krajem i trajanjem (i u oblačiću na dodir).
+  - [ ] Ručna provera: izvući napajanje na 5 min (poruka sa trajanjem, siva zona), upload (bez „bez struje“), paljenje bez interneta (poruka bez trajanja)
 
 ## Faza 4 — Sigurnosna mreža (pre lica mesta)
 

@@ -8,6 +8,7 @@
 
 const uint32_t S = 1000;        // ms u sekundi
 const uint32_t MIN = 60 * S;    // ms u minuti
+const time_t MINUT = 60;        // s u minuti (za tačno vreme, time_t)
 const uint32_t KORAK = 2 * S;   // pločica meri na svake 2 s
 
 const time_t T0 = 1796304605;   // 03.12.2026. 14:30:05 po Beogradu (tačno vreme sa interneta)
@@ -288,7 +289,7 @@ void test_bez_ciklusa_posle_restarta_i_dalje_nema_ciklusa() {
 
 void test_paljenje_bez_ciklusa_nudi_dugme_pocni() {
   Nadzor n(19.0, 21.0);
-  Odgovor o = n.paljenje(T0, true);
+  Odgovor o = n.paljenje(T0, 20 * S, true, 0).poruka;
   TEST_ASSERT_EQUAL_STRING("🔌 Uključen sam. Nema aktivnog ciklusa. Da li počinjemo?",
                            o.tekst.c_str());
   TEST_ASSERT_EQUAL(1, o.dugmad.size());
@@ -303,7 +304,7 @@ void test_paljenje_bez_ciklusa_nudi_dugme_pocni() {
 
 void test_paljenje_u_ciklusu_kaze_dan() {
   Nadzor n = uCiklusu();
-  Odgovor o = n.paljenje(T0 + 4 * DAN, true);
+  Odgovor o = n.paljenje(T0 + 4 * DAN, 20 * S, true, 0).poruka;
   TEST_ASSERT_EQUAL_STRING(
       "🔌 Uključen sam. Ciklus se nastavlja, dan 5 od 21.\nPratim temperaturu (cilj 19–21 °C).",
       o.tekst.c_str());
@@ -313,14 +314,14 @@ void test_paljenje_u_ciklusu_kaze_dan() {
 void test_poruka_pri_restartu_razlikuje_se_od_ukljucenja() {
   Nadzor n(19.0, 21.0);
   TEST_ASSERT_EQUAL_STRING("🔄 Restartovao sam se. Nema aktivnog ciklusa. Da li počinjemo?",
-                           n.paljenje(T0, false).tekst.c_str());
+                           n.paljenje(T0, 20 * S, false, 0).poruka.tekst.c_str());
 }
 
 void test_paljenje_u_ciklusu_bez_tacnog_vremena() {
   Nadzor n = uCiklusu();
   TEST_ASSERT_EQUAL_STRING(
       "🔌 Uključen sam. Ciklus se nastavlja.\nPratim temperaturu (cilj 19–21 °C).",
-      n.paljenje(NEPOZNATO, true).tekst.c_str());
+      n.paljenje(NEPOZNATO, 20 * S, true, 0).poruka.tekst.c_str());
 }
 
 void test_nepoznat_podatak_dugmeta_nije_akcija() {
@@ -390,6 +391,105 @@ void test_temp_pokazuje_dan_ciklusa() {
                            bez.temp(T0, -127.0).c_str());
 }
 
+// ---- Nestanak struje: period kad pločica nije radila ----
+
+void test_posle_nestanka_struje_poruka_ima_tacno_trajanje() {
+  // Poslednji znak života u T0, upaljena 35 min kasnije, NTP stigao 20 s posle paljenja
+  Nadzor n(19.0, 21.0);
+  Pozdrav p = n.paljenje(T0 + 35 * MINUT + 20, 20 * S, true, T0);
+  TEST_ASSERT_TRUE(p.imaPrekid);
+  TEST_ASSERT_EQUAL_INT64(T0, p.prekid.od);
+  TEST_ASSERT_EQUAL_INT64(T0 + 35 * MINUT, p.prekid.do_);
+  TEST_ASSERT_TRUE(p.prekid.bezStruje);
+  TEST_ASSERT_EQUAL_STRING(
+      "🔌 Struja se vratila, nije je bilo 35 min. Nema aktivnog ciklusa. Da li počinjemo?",
+      p.poruka.tekst.c_str());
+}
+
+void test_restart_koji_nije_zbog_napajanja_nije_bez_struje() {
+  // Npr. pločica je visila 10 min pa se restartovala: period postoji, ali nije „bez struje“
+  Nadzor n(19.0, 21.0);
+  Pozdrav p = n.paljenje(T0 + 10 * MINUT + 20, 20 * S, false, T0);
+  TEST_ASSERT_TRUE(p.imaPrekid);
+  TEST_ASSERT_FALSE(p.prekid.bezStruje);
+  TEST_ASSERT_EQUAL_STRING(
+      "🔄 Restartovao sam se, nisam radio 10 min. Nema aktivnog ciklusa. Da li počinjemo?",
+      p.poruka.tekst.c_str());
+}
+
+void test_kratak_razmak_nije_period() {
+  // Upload ili softverski restart: znak života pre 50 s, pločica se upalila za par sekundi
+  Nadzor n(19.0, 21.0);
+  Pozdrav p = n.paljenje(T0 + 50 + 20, 20 * S, false, T0);
+  TEST_ASSERT_FALSE(p.imaPrekid);
+  TEST_ASSERT_EQUAL_STRING("🔄 Restartovao sam se. Nema aktivnog ciklusa. Da li počinjemo?",
+                           p.poruka.tekst.c_str());
+  // Ni kratko izvlačenje napajanja (do 2 min) nije period
+  TEST_ASSERT_FALSE(n.paljenje(T0 + 2 * MINUT + 20, 20 * S, true, T0).imaPrekid);
+}
+
+void test_bez_tacnog_vremena_poruka_je_bez_trajanja() {
+  // NTP nije stigao (nema interneta): ne zna se koliko je trajalo, poruka ipak ide
+  Nadzor n(19.0, 21.0);
+  Pozdrav p = n.paljenje(NEPOZNATO, 2 * MIN, true, T0);
+  TEST_ASSERT_FALSE(p.imaPrekid);
+  TEST_ASSERT_EQUAL_STRING("🔌 Struja se vratila. Nema aktivnog ciklusa. Da li počinjemo?",
+                           p.poruka.tekst.c_str());
+  // Ni sačuvani trenutak se ne zna (prvo paljenje): obična poruka
+  TEST_ASSERT_EQUAL_STRING("🔌 Uključen sam. Nema aktivnog ciklusa. Da li počinjemo?",
+                           n.paljenje(T0, 20 * S, true, 0).poruka.tekst.c_str());
+}
+
+void test_u_ciklusu_poruka_o_struji_nudi_zavrsi_i_nastavi() {
+  // Korisnik je možda namerno ugasio inkubator na kraju ciklusa
+  Nadzor n = uCiklusu();
+  Pozdrav p = n.paljenje(T0 + 4 * DAN + 35 * MINUT + 20, 20 * S, true, T0 + 4 * DAN);
+  TEST_ASSERT_EQUAL_STRING(
+      "🔌 Struja se vratila, nije je bilo 35 min. Ciklus se nastavlja, dan 5 od 21.\n"
+      "Pratim temperaturu (cilj 19–21 °C).",
+      p.poruka.tekst.c_str());
+  TEST_ASSERT_EQUAL(2, p.poruka.dugmad.size());
+  TEST_ASSERT_EQUAL_STRING("⏹ Završi ciklus", p.poruka.dugmad[0].tekst.c_str());
+  TEST_ASSERT_EQUAL_STRING("▶️ Nastavi", p.poruka.dugmad[1].tekst.c_str());
+
+  // Nastavi ne menja ništa, samo potvrdi
+  Akcija a;
+  TEST_ASSERT_TRUE(akcijaIzPodatka(p.poruka.dugmad[1].podatak, a));
+  Odgovor o = n.akcija(a, T0 + 4 * DAN + 36 * MINUT);
+  TEST_ASSERT_FALSE(o.promena);
+  TEST_ASSERT_EQUAL_STRING("👍 Ciklus se nastavlja, dan 5 od 21.", o.tekst.c_str());
+  TEST_ASSERT_TRUE(n.ciklus().aktivan);
+  TEST_ASSERT_EQUAL(1, meri(n, 0, 30 * S, 15.0).size());  // uzbune i dalje rade
+
+  // Završi završava ciklus
+  TEST_ASSERT_TRUE(akcijaIzPodatka(p.poruka.dugmad[0].podatak, a));
+  TEST_ASSERT_TRUE(n.akcija(a, T0 + 4 * DAN + 37 * MINUT).promena);
+  TEST_ASSERT_FALSE(n.ciklus().aktivan);
+}
+
+void test_u_ciklusu_i_bez_tacnog_vremena_poruka_o_struji_ima_dugmad() {
+  Nadzor n = uCiklusu();
+  Pozdrav p = n.paljenje(NEPOZNATO, 2 * MIN, true, T0);
+  TEST_ASSERT_EQUAL_STRING(
+      "🔌 Struja se vratila. Ciklus se nastavlja.\nPratim temperaturu (cilj 19–21 °C).",
+      p.poruka.tekst.c_str());
+  TEST_ASSERT_EQUAL(2, p.poruka.dugmad.size());
+}
+
+void test_restart_u_ciklusu_nema_dugmad() {
+  // Restart nije gašenje: korisnik nije mogao namerno da završi ciklus
+  Nadzor n = uCiklusu();
+  TEST_ASSERT_EQUAL(0, n.paljenje(T0 + 35 * MINUT + 20, 20 * S, false, T0).poruka.dugmad.size());
+}
+
+void test_nastavi_bez_ciklusa_samo_objasni() {
+  Nadzor n(19.0, 21.0);
+  Odgovor o = n.akcija(Akcija::NASTAVI, T0);
+  TEST_ASSERT_FALSE(o.promena);
+  TEST_ASSERT_EQUAL_STRING("ℹ️ Nema aktivnog ciklusa.", o.tekst.c_str());
+  TEST_ASSERT_FALSE(n.ciklus().aktivan);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_hladno_salje_poruku_tek_posle_30_s);
@@ -425,5 +525,13 @@ int main() {
   RUN_TEST(test_status_u_ciklusu_nudi_zavrsi);
   RUN_TEST(test_status_bez_ciklusa_nudi_pocni);
   RUN_TEST(test_temp_pokazuje_dan_ciklusa);
+  RUN_TEST(test_posle_nestanka_struje_poruka_ima_tacno_trajanje);
+  RUN_TEST(test_restart_koji_nije_zbog_napajanja_nije_bez_struje);
+  RUN_TEST(test_kratak_razmak_nije_period);
+  RUN_TEST(test_bez_tacnog_vremena_poruka_je_bez_trajanja);
+  RUN_TEST(test_u_ciklusu_poruka_o_struji_nudi_zavrsi_i_nastavi);
+  RUN_TEST(test_u_ciklusu_i_bez_tacnog_vremena_poruka_o_struji_ima_dugmad);
+  RUN_TEST(test_restart_u_ciklusu_nema_dugmad);
+  RUN_TEST(test_nastavi_bez_ciklusa_samo_objasni);
   return UNITY_END();
 }

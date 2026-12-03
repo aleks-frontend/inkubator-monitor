@@ -166,7 +166,11 @@ static bool proveriKomande() {
       Serial.printf("Telegram: pritisnuto dugme %s\n", podatak);
       Akcija a;
       if (!akcijaIzPodatka(podatak, a)) continue;
-      predajKomandu(a == Akcija::POCNI ? Komanda::POCNI : Komanda::ZAVRSI);
+      switch (a) {
+        case Akcija::POCNI: predajKomandu(Komanda::POCNI); break;
+        case Akcija::ZAVRSI: predajKomandu(Komanda::ZAVRSI); break;
+        case Akcija::NASTAVI: predajKomandu(Komanda::NASTAVI); break;
+      }
       continue;
     }
 

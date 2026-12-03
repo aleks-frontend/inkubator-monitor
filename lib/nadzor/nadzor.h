@@ -33,10 +33,25 @@ struct Ciklus {
   int64_t pocetak = 0;   // Unix vreme početka (s)
 };
 
-// Šta korisnik može da uradi sa ciklusom (dugme ili kucana komanda u Telegramu)
-enum class Akcija { POCNI, ZAVRSI };
+// Period kad pločica nije radila: od poslednjeg sačuvanog znaka života do paljenja.
+// Pločica ga čuva na flešu i crta kao sivu zonu na grafiku.
+struct Prekid {
+  int64_t od = 0;          // Unix vreme (s)
+  int64_t do_ = 0;
+  bool bezStruje = false;  // restart zbog uključenja napajanja (inače: obični restart)
+};
 
-// Podatak dugmeta ("pocni", "zavrsi") -> akcija. false ako podatak nije poznat (npr. staro dugme).
+// Poruka pri paljenju, i period „nije radila“ ako ga je bilo
+struct Pozdrav {
+  Odgovor poruka;
+  bool imaPrekid = false;
+  Prekid prekid;
+};
+
+// Šta korisnik može da uradi sa ciklusom (dugme ili kucana komanda u Telegramu)
+enum class Akcija { POCNI, ZAVRSI, NASTAVI };
+
+// Podatak dugmeta ("pocni", "zavrsi", "nastavi") -> akcija. false ako podatak nije poznat (npr. staro dugme).
 bool akcijaIzPodatka(const std::string& podatak, Akcija& a);
 
 class Nadzor {
@@ -51,9 +66,11 @@ class Nadzor {
   void obnovi(const Ciklus& c) { ciklus_ = c; }
   const Ciklus& ciklus() const { return ciklus_; }
 
-  // Poruka pri paljenju pločice. sad je time(nullptr) (pre NTP-a nije poznato, pa nema dana),
-  // ukljucenje = restart zbog uključenja napajanja (inače: obični restart).
-  Odgovor paljenje(time_t sad, bool ukljucenje) const;
+  // Poruka pri paljenju pločice. sad je time(nullptr) (pre NTP-a nije poznato, pa nema dana
+  // ni trajanja), sadMs je millis() u tom trenutku (koliko je prošlo od paljenja),
+  // ukljucenje = restart zbog uključenja napajanja (inače: obični restart),
+  // poslednjiZivot = poslednji sačuvani trenutak kad je pločica radila (0 = ne zna se).
+  Pozdrav paljenje(time_t sad, uint32_t sadMs, bool ukljucenje, int64_t poslednjiZivot) const;
 
   // Odgovori na /status (stanje, dan, temperatura i opseg, uz dugme za sledeći korak)
   // i /temp (temperatura, pa stanje i dan). t je poslednje merenje.
