@@ -6,6 +6,8 @@
 #include "telegram.h"
 #include "nadzor.h"
 #include "vreme.h"
+#include "istorija.h"
+#include "skladiste.h"
 #include <OneWire.h>
 #include <DallasTemperature.h>
 
@@ -39,14 +41,13 @@ bool vremeStiglo = false;
 float poslednjaTemp = DEVICE_DISCONNECTED_C;  // poslednje izmereno, za web stranicu
 unsigned long poslednjeMerenje = 0;           // kad smo poslednji put merili (ms)
 
-// Istorija za grafik: jedna tačka u minutu (prosek merenja u tom minutu), poslednja 24 h.
-// Čuva se u RAM-u, pa se briše kad pločica ostane bez struje. Tačke same ne pamte vreme:
-// razmak je tačno minut, pa je dovoljno znati kad je upisana poslednja.
+// Istorija za grafik: jedna tačka u minutu (prosek merenja u tom minutu), za ~25 dana.
+// Čuva se na flešu u paketima od 10 tačaka (lib/istorija), pa preživi restart i nestanak struje.
+// Pre NTP-a tačke čekaju u RAM-u i dobijaju vreme unazad kad ono stigne.
 const unsigned long KORAK_ISTORIJE = 60000;   // ms između dve tačke
-const int BROJ_TACAKA = 24 * 60;              // 1440 tačaka = 24 h
-float istorija[BROJ_TACAKA];                  // kružni bafer: najstarije se prepisuje
-int brojSacuvanih = 0;                        // koliko je mesta popunjeno
-int sledeceMesto = 0;                         // gde upisujemo sledeću tačku
+const int MINUTA_NA_GRAFIKU = 24 * 60;        // /istorija šalje poslednja 24 h
+LittleFsSkladiste fles;
+Istorija istorija(fles);
 float zbirMinuta = 0;                         // zbir ispravnih merenja u ovom minutu
 int brojMerenjaMinuta = 0;
 unsigned long poslednjaTacka = 0;             // kad je upisana poslednja tačka (ms)
@@ -524,33 +525,32 @@ void posaljiTemperaturu() {
 // Upiši prosek proteklog minuta u istoriju (ili "rupu" ako senzor nije radio)
 void sacuvajTacku() {
   float tacka = brojMerenjaMinuta > 0 ? zbirMinuta / brojMerenjaMinuta : NAN;
-  istorija[sledeceMesto] = tacka;
-  sledeceMesto = (sledeceMesto + 1) % BROJ_TACAKA;  // posle poslednjeg mesta, kreni od nule
-  if (brojSacuvanih < BROJ_TACAKA) brojSacuvanih++;
+  istorija.tacka(millis(), time(nullptr), tacka);
   zbirMinuta = 0;
   brojMerenjaMinuta = 0;
 }
 
-// http://adresa/istorija -> sve tačke, od najstarije ka najnovijoj:
+// http://adresa/istorija -> tačke poslednja 24 h, od najstarije ka najnovijoj, minut razmaka:
 //   korak   s između dve tačke
 //   starost pre koliko s je upisana poslednja tačka
-//   vreme   kada je upisana poslednja tačka (Unix sekunde, UTC); nema ga dok NTP ne stigne
-//   t       temperature, null gde senzor nije radio
+//   vreme   kada je upisana poslednja tačka (Unix sekunde, UTC); nema ga dok NTP ne stigne,
+//           a posle restarta ga ima odmah za istoriju sačuvanu na flešu
+//   t       temperature, null gde senzor ili pločica nije radila
 void posaljiIstoriju() {
-  int prva = (brojSacuvanih < BROJ_TACAKA) ? 0 : sledeceMesto;  // najstarija tačka
+  Prozor pr = istorija.poslednje(MINUTA_NA_GRAFIKU);
+  unsigned long starost = 0;
+  if (!pr.imaVreme) starost = (millis() - pr.ms) / 1000;
+  else if (vremeStiglo && time(nullptr) > pr.vreme) starost = time(nullptr) - pr.vreme;
   String json;
-  json.reserve(brojSacuvanih * 7 + 100);      // unapred zauzmi memoriju (~10 KB)
+  json.reserve(pr.t.size() * 7 + 100);        // unapred zauzmi memoriju (~10 KB)
   json = "{\"korak\":" + String(KORAK_ISTORIJE / 1000) +
-         ",\"starost\":" + String((millis() - poslednjaTacka) / 1000) +  // pre koliko s je poslednja tačka
+         ",\"starost\":" + String(starost) +
          ",\"donja\":" + String(DONJA_GRANICA, 1) +
          ",\"gornja\":" + String(GORNJA_GRANICA, 1);
-  if (vremeStiglo) {  // i tačke izmerene pre NTP-a ovako dobijaju pravo vreme unazad
-    time_t vremeTacke = vremeUnazad(time(nullptr), millis(), poslednjaTacka);
-    json += ",\"vreme\":" + String((unsigned long)vremeTacke);
-  }
+  if (pr.imaVreme) json += ",\"vreme\":" + String((unsigned long)pr.vreme);
   json += ",\"t\":[";
-  for (int i = 0; i < brojSacuvanih; i++) {
-    float v = istorija[(prva + i) % BROJ_TACAKA];
+  for (size_t i = 0; i < pr.t.size(); i++) {
+    float v = pr.t[i];
     if (i > 0) json += ',';
     json += isnan(v) ? String("null") : String(v, 2);
   }
@@ -715,6 +715,9 @@ void setup() {
   senzori.begin();                  // potraži senzore na liniji
   Serial.print("Pronadjeno senzora: ");
   Serial.println(senzori.getDeviceCount());
+
+  fles.pokreni();                   // istorija sa fleša: grafik nastavlja gde je stao
+  istorija.ucitaj();
 
   WiFi.mode(WIFI_STA);              // STA = klijent, kao telefon
   WiFi.setHostname(IME_UREDJAJA);   // ime koje se vidi i u ruteru

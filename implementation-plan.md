@@ -19,6 +19,7 @@ pio test -e native
 ```
 
 - Testovi su u `test/test_nadzor/test_nadzor.cpp`: niz merenja sa izmišljenim vremenom ulazi, a proverava se koje poruke izlaze i da li je uzbuna aktivna.
+- Istorija na flešu (`lib/istorija/`, testovi u `test/test_istorija/`): paketi od 10 tačaka, nastavak posle restarta, rupa za vreme bez struje, kružni zapis od ~25 dana, čekanje na NTP i neispravni podaci na flešu. Fleš je u testovima lažno skladište u memoriji.
 - Tačno vreme (`lib/vreme/`, testovi u `test/test_vreme/`): vreme Beograda sa letnjim i zimskim računanjem i vreme unazad za tačke izmerene pre nego što je NTP stigao. Samo jedan test: `pio test -e native -f test_vreme`.
 - `pio run` i dalje gradi samo za pločicu (`default_envs = esp32dev`).
 - Pre uploada na pločicu pokrenuti testove. Telegram, WiFi i web se i dalje proveravaju ručno na pločici.
@@ -50,7 +51,11 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
 - [x] **2.5 Redizajn (varijanta 1a):** grafik direktno na stranici, bez panela. Na laptopu dve kolone. Linija je obojena po zonama, prekidi su označeni „bez signala“, ima crosshair i statistiku (u opsegu %, van opsega, min i max sa vremenom). Ekran „Nema veze“ se pojavljuje posle 60 s bez odgovora.
 - [x] **2.6 Tačno vreme (NTP):** pločica posle povezivanja na WiFi dobija vreme Beograda (letnje i zimsko), a `/istorija` šalje vreme poslednje tačke. Tačke izmerene pre toga dobijaju vreme unazad. Bez interneta grafik radi kao ranije, po satu telefona.
   - [ ] Ručna provera: restart, u monitoru piše `Vreme: ...`, a grafik posle ~10 min pokazuje tačne sate
-- [ ] **Odluka kasnije:** da li je potrebna istorija koja preživi restart i duža od 24 h. Ako jeste, čuvamo je na internetu (cloud), a to omogućava i gledanje grafika van kuće.
+- [x] **2.7 Istorija preživi restart (LittleFS):** minutni proseci se čuvaju na flešu, u stotinkama °C (2 bajta po tački), kao kružni zapis od ~25 dana. Upis ide u paketima od 10 tačaka, pa se pri nestanku struje gubi najviše ~10 min. Posle paljenja grafik nastavlja gde je stao, a vreme bez struje ostaje prazno. Bez NTP-a tačke čekaju u RAM-u i ne upisuju se sa pogrešnim vremenom. Logika je u `lib/istorija/` (testovi u `test/test_istorija/`), a `src/skladiste.cpp` je tanak adapter za LittleFS (fajl `/i<broj>` po segmentu od 2048 minuta, tj. jedan blok fleša).
+  - [ ] Ručna provera: izvući napajanje na nekoliko minuta, vratiti ga. Grafik za 24 h pokazuje i tačke od pre isključenja, a između je prazno.
+  - [ ] Ručna provera: više puta zaredom izvući napajanje oko upisa (na ~10 min). Istorija ostaje čitava.
+  - [ ] Ručna provera: prvo paljenje posle uploada sa praznim flešom radi bez greške (`Fleš: istorija zauzima ...` u monitoru).
+- Odlučeno: istorija se čuva na pločici (fleš), ne na internetu.
 
 ## Faza 3 — Telegram obaveštenja ⭐ najbitnije
 
