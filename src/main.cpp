@@ -5,6 +5,7 @@
 #include "tajne.h"
 #include "telegram.h"
 #include "nadzor.h"
+#include "vreme.h"
 #include <OneWire.h>
 #include <DallasTemperature.h>
 
@@ -31,11 +32,16 @@ bool bioPovezan = false;                      // stanje veze pri prošloj prover
 bool skeniram = false;                        // da li upravo tražimo mreže
 unsigned long poslednjiPokusajWiFi = 0;
 
+// Tačno vreme stiže sa interneta (NTP) u pozadini, posle povezivanja na WiFi.
+// Do tada pločica zna samo koliko je prošlo od paljenja (millis()).
+bool vremeStiglo = false;
+
 float poslednjaTemp = DEVICE_DISCONNECTED_C;  // poslednje izmereno, za web stranicu
 unsigned long poslednjeMerenje = 0;           // kad smo poslednji put merili (ms)
 
 // Istorija za grafik: jedna tačka u minutu (prosek merenja u tom minutu), poslednja 24 h.
-// Čuva se u RAM-u, pa se briše kad pločica ostane bez struje.
+// Čuva se u RAM-u, pa se briše kad pločica ostane bez struje. Tačke same ne pamte vreme:
+// razmak je tačno minut, pa je dovoljno znati kad je upisana poslednja.
 const unsigned long KORAK_ISTORIJE = 60000;   // ms između dve tačke
 const int BROJ_TACAKA = 24 * 60;              // 1440 tačaka = 24 h
 float istorija[BROJ_TACAKA];                  // kružni bafer: najstarije se prepisuje
@@ -310,12 +316,14 @@ function crtaj() {
   const W = okvir.clientWidth, H = okvir.clientHeight;
   if (!ist || !W || LO === null) return;
 
-  // 1) Tačke iz izabranog perioda. Pločica nema sat, pa vreme svake tačke
-  //    računamo unazad od trenutka kad je istorija stigla.
+  // 1) Tačke iz izabranog perioda. Tačke su na razmaku od tačno jednog koraka, pa je dovoljno
+  //    znati vreme poslednje. Ako pločica zna tačno vreme (NTP), šalje ga; ako ne zna,
+  //    računamo ga unazad od trenutka kad je istorija stigla, po satu telefona.
   const korak = ist.korak * 1000, sad = Date.now(), od = sad - sati * 3600000, n = ist.t.length;
+  const poslednja = ist.vreme ? ist.vreme * 1000 : ucitano - ist.starost * 1000;
   const sirove = [];
   for (let i = 0; i < n; i++) {
-    const t = ucitano - (ist.starost + (n - 1 - i) * ist.korak) * 1000;
+    const t = poslednja - (n - 1 - i) * korak;
     if (ist.t[i] !== null && t >= od) sirove.push({ t, v: ist.t[i] });
   }
   const { mn, mx } = statistika(sirove, korak);
@@ -523,7 +531,11 @@ void sacuvajTacku() {
   brojMerenjaMinuta = 0;
 }
 
-// http://adresa/istorija -> sve tačke, od najstarije ka najnovijoj
+// http://adresa/istorija -> sve tačke, od najstarije ka najnovijoj:
+//   korak   s između dve tačke
+//   starost pre koliko s je upisana poslednja tačka
+//   vreme   kada je upisana poslednja tačka (Unix sekunde, UTC); nema ga dok NTP ne stigne
+//   t       temperature, null gde senzor nije radio
 void posaljiIstoriju() {
   int prva = (brojSacuvanih < BROJ_TACAKA) ? 0 : sledeceMesto;  // najstarija tačka
   String json;
@@ -531,7 +543,12 @@ void posaljiIstoriju() {
   json = "{\"korak\":" + String(KORAK_ISTORIJE / 1000) +
          ",\"starost\":" + String((millis() - poslednjaTacka) / 1000) +  // pre koliko s je poslednja tačka
          ",\"donja\":" + String(DONJA_GRANICA, 1) +
-         ",\"gornja\":" + String(GORNJA_GRANICA, 1) + ",\"t\":[";
+         ",\"gornja\":" + String(GORNJA_GRANICA, 1);
+  if (vremeStiglo) {  // i tačke izmerene pre NTP-a ovako dobijaju pravo vreme unazad
+    time_t vremeTacke = vremeUnazad(time(nullptr), millis(), poslednjaTacka);
+    json += ",\"vreme\":" + String((unsigned long)vremeTacke);
+  }
+  json += ",\"t\":[";
   for (int i = 0; i < brojSacuvanih; i++) {
     float v = istorija[(prva + i) % BROJ_TACAKA];
     if (i > 0) json += ',';
@@ -606,6 +623,15 @@ void treptiLampicom() {
   }
 }
 
+// Javi u Serial kad tačno vreme prvi put stigne sa interneta
+void proveriVreme() {
+  if (vremeStiglo || !vremeJePoznato(time(nullptr))) return;
+  vremeStiglo = true;
+  Serial.print("Vreme: ");
+  Serial.print(lokalnoVreme(time(nullptr)).c_str());
+  Serial.println(" (Beograd, sa interneta)");
+}
+
 // Pokreni pretragu mreža u pozadini: scanNetworks(true) se vraća odmah, ne čeka
 void pokreniPretragu() {
   Serial.println("WiFi: tražim poznate mreže...");
@@ -651,6 +677,8 @@ void proveriWiFi() {
     Serial.print(WiFi.SSID());
     Serial.print(", adresa ");
     Serial.println(WiFi.localIP());
+    // Tačno vreme: zahtev ide u pozadini i ne čeka odgovor; sat se posle sam osvežava
+    configTzTime(ZONA_BEOGRAD, "pool.ntp.org", "time.google.com");
     MDNS.end();                     // (ponovo) se predstavi mreži pod imenom
     if (MDNS.begin(IME_UREDJAJA)) {
       MDNS.addService("http", "tcp", 80);
@@ -715,11 +743,14 @@ void loop() {
     poslednjeMerenje = millis();
     izmeriIIspisi();
     proveriUzbunu(poslednjaTemp);   // Telegram poruka ako treba
+    proveriVreme();                 // da li je stiglo tačno vreme
   }
 
   // Jednom u minutu upiši prosek u istoriju za grafik
   if (millis() - poslednjaTacka >= KORAK_ISTORIJE) {
-    poslednjaTacka = millis();
+    // += a ne = millis(): tačke ostaju na tačno minut razmaka, pa vreme unazad ne "kasni"
+    // kad loop() ponekad zakasni (npr. dok se šalje Telegram poruka)
+    poslednjaTacka += KORAK_ISTORIJE;
     sacuvajTacku();
   }
 }

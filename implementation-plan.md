@@ -19,6 +19,7 @@ pio test -e native
 ```
 
 - Testovi su u `test/test_nadzor/test_nadzor.cpp`: niz merenja sa izmišljenim vremenom ulazi, a proverava se koje poruke izlaze i da li je uzbuna aktivna.
+- Tačno vreme (`lib/vreme/`, testovi u `test/test_vreme/`): vreme Beograda sa letnjim i zimskim računanjem i vreme unazad za tačke izmerene pre nego što je NTP stigao. Samo jedan test: `pio test -e native -f test_vreme`.
 - `pio run` i dalje gradi samo za pločicu (`default_envs = esp32dev`).
 - Pre uploada na pločicu pokrenuti testove. Telegram, WiFi i web se i dalje proveravaju ručno na pločici.
 
@@ -47,6 +48,8 @@ Telegram i grafik zavise od toga da pločica bude stalno na mreži, pa ovo radim
   - izbor perioda: 1 h, 6 h ili 24 h
 - [x] **2.4** Min/max/prosek za izabrani period
 - [x] **2.5 Redizajn (varijanta 1a):** grafik direktno na stranici, bez panela. Na laptopu dve kolone. Linija je obojena po zonama, prekidi su označeni „bez signala“, ima crosshair i statistiku (u opsegu %, van opsega, min i max sa vremenom). Ekran „Nema veze“ se pojavljuje posle 60 s bez odgovora.
+- [x] **2.6 Tačno vreme (NTP):** pločica posle povezivanja na WiFi dobija vreme Beograda (letnje i zimsko), a `/istorija` šalje vreme poslednje tačke. Tačke izmerene pre toga dobijaju vreme unazad. Bez interneta grafik radi kao ranije, po satu telefona.
+  - [ ] Ručna provera: restart, u monitoru piše `Vreme: ...`, a grafik posle ~10 min pokazuje tačne sate
 - [ ] **Odluka kasnije:** da li je potrebna istorija koja preživi restart i duža od 24 h. Ako jeste, čuvamo je na internetu (cloud), a to omogućava i gledanje grafika van kuće.
 
 ## Faza 3 — Telegram obaveštenja ⭐ najbitnije
